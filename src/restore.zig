@@ -5,7 +5,6 @@ const coff = std.coff;
 const hooks = @import("hooks.zig");
 const recipe = @import("recipe.zig");
 const compression = @import("compression.zig");
-const build_options = @import("build_options");
 
 const BOOL = i32;
 const DWORD = u32;
@@ -360,12 +359,20 @@ fn hasPlainPadding(base: usize, code: ProtectedCode) bool {
     return false;
 }
 
-fn decryptText(base: usize, code: ProtectedCode, preserved_address: usize, preserved_size: usize, mode: Mode) !void {
+fn decryptText(
+    base: usize,
+    code: ProtectedCode,
+    preserved_address: usize,
+    preserved_size: usize,
+    mode: Mode,
+    comptime dump_contents: bool,
+) !void {
     const text = base + code.rva;
     const bytes: [*]u8 = @ptrFromInt(text);
     if (mode == .tp6 and hasPlainPadding(base, code)) {
         std.log.debug("code RVA 0x{x} already plain", .{code.rva});
-        if (comptime build_options.dump_text) @import("dumps.zig").writeFile("decrypted_text.bin", bytes[0..code.virtual_size]);
+        if (comptime dump_contents)
+            @import("dumps.zig").writeFile("decrypted_text.bin", bytes[0..code.virtual_size]);
         return;
     }
     const key = (try findTextKey(base, code)) orelse return error.TextKeyNotFound;
@@ -422,19 +429,25 @@ fn decryptText(base: usize, code: ProtectedCode, preserved_address: usize, prese
     if (VirtualProtect(@ptrFromInt(text), code.virtual_size, old_protect, &ignored) == 0) {
         std.log.warn("text protection restore failed: Win32 {d}", .{GetLastError()});
     }
-    if (comptime build_options.dump_text) @import("dumps.zig").writeFile("decrypted_text.bin", bytes[0..code.virtual_size]);
+    if (dump_contents)
+        @import("dumps.zig").writeFile("decrypted_text.bin", bytes[0..code.virtual_size]);
 }
 
 // compressed sections
 fn dumpSection(rva: u32, output: []const u8) void {
-    if (comptime build_options.dump_sections) {
-        var name_buffer: [32]u8 = undefined;
-        const name = std.fmt.bufPrintSentinel(&name_buffer, "section-0x{x}.bin", .{rva}, 0) catch unreachable;
-        @import("dumps.zig").writeFile(name, output);
-    }
+    var name_buffer: [32]u8 = undefined;
+    const name = std.fmt.bufPrintSentinel(&name_buffer, "section-0x{x}.bin", .{rva}, 0) catch unreachable;
+    @import("dumps.zig").writeFile(name, output);
 }
 
-fn decompressSection(base: usize, rva: u32, raw_size: u32, virtual_size: u32, file_alignment: u32) !void {
+fn decompressSection(
+    base: usize,
+    rva: u32,
+    raw_size: u32,
+    virtual_size: u32,
+    file_alignment: u32,
+    comptime dump_contents: bool,
+) !void {
     const source: []const u8 = @as([*]const u8, @ptrFromInt(base + rva))[0..raw_size];
     const allocator = std.heap.page_allocator;
     const limit = std.mem.alignForward(usize, virtual_size, file_alignment);
@@ -457,10 +470,11 @@ fn decompressSection(base: usize, rva: u32, raw_size: u32, virtual_size: u32, fi
     if (VirtualProtect(@ptrFromInt(destination), restored_size, old_protect, &ignored) == 0) {
         std.log.warn("section 0x{x} protection restore failed: Win32 {d}", .{ rva, GetLastError() });
     }
-    dumpSection(rva, output);
+
+    if (dump_contents) dumpSection(rva, output);
 }
 
-fn restoreSections(base: usize, mode: Mode) !void {
+fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool) !void {
     const pe = base + rd32(base + 0x3C);
     const section_count = rd16(pe + 6);
     const optional_size = rd16(pe + 0x14);
@@ -474,7 +488,7 @@ fn restoreSections(base: usize, mode: Mode) !void {
         const raw_size = section.size_of_raw_data;
         if (raw_size < compression.header_size or rd32(base + rva) != 0x575757f8) continue;
         std.log.debug("decompressing {s} section RVA 0x{x}", .{ std.mem.sliceTo(section.name[0..], 0), rva });
-        try decompressSection(base, rva, raw_size, virtual_size, file_alignment);
+        try decompressSection(base, rva, raw_size, virtual_size, file_alignment, dump_contents);
     }
 
     if (mode == .std) return;
@@ -516,7 +530,7 @@ fn restoreSections(base: usize, mode: Mode) !void {
             if (VirtualProtect(destination, output.len, old_protect, &ignored) == 0) {
                 std.log.warn("TP6 section 0x{x} protection restore failed: Win32 {d}", .{ section.virtual_address, GetLastError() });
             }
-            dumpSection(section.virtual_address, output);
+            if (dump_contents) dumpSection(section.virtual_address, output);
             restored = true;
             break;
         }
@@ -982,7 +996,15 @@ test "original entry uses the last valid candidate" {
     try std.testing.expectEqual(code_rva, findOriginalEntry(@intFromPtr(&image), code).?);
 }
 
-fn restoreImports(base: usize, mode: Mode) !void {
+pub const Options = struct {
+    dump: struct {
+        text: bool,
+        sections: bool,
+        imports: bool,
+    },
+};
+
+fn restoreImports(base: usize, mode: Mode, comptime dump: bool) !void {
     const allocator = std.heap.page_allocator;
     var decoded = switch (mode) {
         .std => blk: {
@@ -1009,7 +1031,7 @@ fn restoreImports(base: usize, mode: Mode) !void {
     std.log.debug("restoring {d} imports across {d} modules", .{ decoded.records.len, decoded.module_runs });
 
     var dump_records: ?[]@import("dumps.zig").Import = null;
-    if (comptime build_options.dump_imports) {
+    if (dump) {
         dump_records = allocator.alloc(@import("dumps.zig").Import, decoded.records.len) catch blk: {
             std.log.warn("imports dump allocation failed", .{});
             break :blk null;
@@ -1200,7 +1222,13 @@ pub fn disableTlsCallbacks() !void {
     }
 }
 
-pub fn apply(self_module: HMODULE, preserved_address: usize, preserved_size: usize, mode: Mode) !usize {
+pub fn apply(
+    self_module: HMODULE,
+    preserved_address: usize,
+    preserved_size: usize,
+    mode: Mode,
+    comptime options: Options,
+) !usize {
     const base = @intFromPtr(GetModuleHandleW(null));
     if (base == 0) return error.InvalidMainModule;
     logSections(base);
@@ -1208,9 +1236,9 @@ pub fn apply(self_module: HMODULE, preserved_address: usize, preserved_size: usi
     const code = findProtectedCode(base) orelse return error.ProtectedCodeNotFound;
     std.log.debug("protected code RVA 0x{x}, size 0x{x}", .{ code.rva, code.virtual_size });
     const original_entry = blk: {
-        try decryptText(base, code, preserved_address, preserved_size, mode);
-        try restoreSections(base, mode);
-        try restoreImports(base, mode);
+        try decryptText(base, code, preserved_address, preserved_size, mode, options.dump.text);
+        try restoreSections(base, mode, options.dump.sections);
+        try restoreImports(base, mode, options.dump.imports);
         break :blk switch (mode) {
             .std => findOriginalEntry(base, code),
             .tp6 => findTp6Entry(base, code),

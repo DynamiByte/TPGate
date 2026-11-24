@@ -83,7 +83,13 @@ var self_module: windows.HINSTANCE = undefined;
 fn entryBootstrap() callconv(.winapi) windows.DWORD {
     const created_console = if (comptime build_options.console) @import("console.zig").open() else false;
     std.log.info("entry bootstrap", .{});
-    const target = restore.apply(@ptrCast(self_module), protected_entry, interceptor.replacement_size, .std) catch |err| {
+    const target = restore.apply(@ptrCast(self_module), protected_entry, interceptor.replacement_size, .std, .{
+        .dump = .{
+            .text = build_options.dump_text,
+            .imports = build_options.dump_imports,
+            .sections = build_options.dump_sections,
+        },
+    }) catch |err| {
         std.log.err("pre-entry setup failed: {s}", .{@errorName(err)});
         if (comptime build_options.console) {
             if (created_console) @import("console.zig").waitAfterFailure();
@@ -98,7 +104,13 @@ fn entryBootstrap() callconv(.winapi) windows.DWORD {
 fn tp6Bootstrap(_: usize, _: usize) callconv(.winapi) windows.DWORD {
     const created_console = if (comptime build_options.console) @import("console.zig").open() else false;
     std.log.info("TP6 entry bootstrap", .{});
-    const target = restore.apply(@ptrCast(self_module), protected_entry, interceptor.replacement_size, .tp6) catch |err| {
+    const target = restore.apply(@ptrCast(self_module), protected_entry, interceptor.replacement_size, .tp6, .{
+        .dump = .{
+            .text = build_options.dump_text,
+            .imports = build_options.dump_imports,
+            .sections = build_options.dump_sections,
+        },
+    }) catch |err| {
         std.log.err("TP6 pre-entry setup failed: {s}", .{@errorName(err)});
         if (comptime build_options.console) {
             if (created_console) @import("console.zig").waitAfterFailure();
