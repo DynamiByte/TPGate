@@ -6,7 +6,6 @@ const DWORD = windows.DWORD;
 
 const build_options = @import("build_options");
 const blocked = build_options.blocked;
-const shims = build_options.shims;
 
 const winapi = @import("winapi.zig");
 const HMODULE = winapi.HMODULE;
@@ -54,15 +53,6 @@ var patch_lock = windows.SRWLOCK_INIT;
 const load_names = .{ "LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "GetProcAddress", "FreeLibrary" };
 var original_addresses: [2][load_names.len]usize = undefined;
 var loader_modules: [3]HMODULE = undefined;
-
-pub fn loadShims() !void {
-    for (shims) |path| {
-        if (winapi.LoadLibraryA(path) == null) {
-            std.log.err("DLL {s} load failed: Win32 {d}", .{ path, winapi.GetLastError() });
-            return error.ShimLoadFailed;
-        }
-    }
-}
 
 pub fn initialize(module: HMODULE, base: usize) void {
     self = module;

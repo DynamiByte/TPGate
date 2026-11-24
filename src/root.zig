@@ -95,6 +95,11 @@ fn entryBootstrap() callconv(.winapi) windows.DWORD {
         }
         return 1;
     };
+
+    loadShims() catch |err| switch (err) {
+        error.AlreadyReported => return 1,
+    };
+
     std.log.info("reconstruction complete", .{});
     const entry: *const fn () callconv(.winapi) windows.DWORD = @ptrFromInt(target);
     return entry();
@@ -116,6 +121,11 @@ fn tp6Bootstrap(_: usize, _: usize) callconv(.winapi) windows.DWORD {
         }
         return 1;
     };
+
+    loadShims() catch |err| switch (err) {
+        error.AlreadyReported => return 1,
+    };
+
     std.log.info("TP6 reconstruction complete", .{});
     const entry: *const fn (usize, usize) callconv(.winapi) windows.DWORD = @ptrFromInt(target);
     return @call(.always_tail, entry, .{ 0, 0 });
@@ -151,4 +161,13 @@ pub export fn DllMain(module: windows.HINSTANCE, reason: windows.DWORD, _: windo
         }
     }
     return .TRUE;
+}
+
+fn loadShims() error{AlreadyReported}!void {
+    for (build_options.shims) |path| {
+        if (winapi.LoadLibraryA(path) == null) {
+            std.log.err("DLL {s} load failed: Win32 {d}", .{ path, winapi.GetLastError() });
+            return error.AlreadyReported;
+        }
+    }
 }

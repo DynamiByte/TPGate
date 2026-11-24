@@ -1212,7 +1212,6 @@ pub fn apply(
         } orelse return error.OriginalEntryNotFound;
     };
     std.log.debug("original entry RVA 0x{x}", .{original_entry});
-    try hooks.loadShims();
     try hooks.patchLoaded();
     return base + original_entry;
 }
