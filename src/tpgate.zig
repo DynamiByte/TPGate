@@ -13,12 +13,19 @@ pub const ShellOptions = struct {
     /// This symbol must be also exported as ordinal 1.
     tp_shell_dummy_export_name: []const u8,
     mode: Mode,
-    /// Called right before starting the restoration of application modules.
-    before_restore_begin: ?fn () void = null,
-    on_restore_failed: ?fn (RestoreError) void = null,
-    /// Called right before passing the control to the application.
-    on_restore_complete: ?fn () void = null,
     restore: restore.Options,
+    /// Called right before starting the restoration of application modules.
+    ///
+    /// If `false` is returned, it's treated as a failure condition
+    /// resulting in the process being aborted.
+    before_restore_begin: ?fn () bool = null,
+    /// Called right before passing the control to the application.
+    ///
+    /// If `false` is returned, it's treated as a failure condition
+    /// resulting in the process being aborted.
+    on_restore_complete: ?fn () bool = null,
+    /// Called if the executable restoration has failed.
+    on_restore_failed: ?fn (RestoreError) void = null,
 
     pub const Mode = enum {
         /// Recognize target TPShell version at runtime and emulate it.
@@ -70,7 +77,7 @@ pub fn Shell(comptime options: ShellOptions) type {
 
         fn bootstrapStd() callconv(.winapi) windows.DWORD {
             if (options.before_restore_begin) |beforeRestore|
-                beforeRestore();
+                if (!beforeRestore()) return 1;
 
             const target = restore.apply(
                 @ptrCast(self_module),
@@ -85,7 +92,7 @@ pub fn Shell(comptime options: ShellOptions) type {
             };
 
             if (options.on_restore_complete) |onCompletion|
-                onCompletion();
+                if (!onCompletion()) return 1;
 
             const entry: *const fn () callconv(.winapi) windows.DWORD = @ptrFromInt(target);
             return entry();
@@ -93,7 +100,7 @@ pub fn Shell(comptime options: ShellOptions) type {
 
         fn bootstrapTp6(_: usize, _: usize) callconv(.winapi) windows.DWORD {
             if (options.before_restore_begin) |beforeRestore|
-                beforeRestore();
+                if (!beforeRestore()) return 1;
 
             const target = restore.apply(
                 @ptrCast(self_module),
@@ -107,7 +114,7 @@ pub fn Shell(comptime options: ShellOptions) type {
                 return 1;
             };
             if (options.on_restore_complete) |onCompletion|
-                onCompletion();
+                if (!onCompletion()) return 1;
 
             const entry: *const fn (usize, usize) callconv(.winapi) windows.DWORD = @ptrFromInt(target);
             return @call(.always_tail, entry, .{ 0, 0 });

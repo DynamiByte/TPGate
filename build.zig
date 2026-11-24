@@ -32,18 +32,27 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "dump_imports", config.dumps.imports);
     options.addOption(bool, "console", config.console);
 
-    const tpgate = b.addLibrary(.{
+    const tpgate = b.addModule("tpgate", .{
+        .root_source_file = b.path("src/tpgate.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const standalone = b.addLibrary(.{
         .name = "tpgate",
         .linkage = .dynamic,
         .win32_module_definition = b.path("tpgate.def"),
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/root.zig"),
+            .root_source_file = b.path("src/standalone.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{
+                .{ .name = "tpgate", .module = tpgate },
+            },
         }),
     });
-    tpgate.root_module.addOptions("build_options", options);
-    b.installArtifact(tpgate);
+    standalone.root_module.addOptions("build_options", options);
+    b.installArtifact(standalone);
 
     const test_step = b.step("test", "Run native tests");
     inline for (.{ "dumps", "restore", "recipe", "fragments", "hooks" }) |name| {

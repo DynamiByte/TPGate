@@ -22,18 +22,12 @@ pub extern "kernel32" fn FindNextFileW(handle: w.HANDLE, data: *FindDataW) callc
 pub extern "kernel32" fn FindClose(handle: w.HANDLE) callconv(.winapi) w.BOOL;
 pub extern "kernel32" fn GetSystemDirectoryW(name: [*]u16, size: w.DWORD) callconv(.winapi) w.DWORD;
 
-pub extern "kernel32" fn AllocConsole() callconv(.winapi) w.BOOL;
-pub extern "kernel32" fn GetConsoleWindow() callconv(.winapi) w.HANDLE;
-pub extern "kernel32" fn SetConsoleOutputCP(code_page: w.DWORD) callconv(.winapi) w.BOOL;
 pub extern "kernel32" fn WriteFile(handle: w.HANDLE, data: [*]const u8, length: w.DWORD, written: *w.DWORD, overlap: ?*anyopaque) callconv(.winapi) w.BOOL;
 pub extern "kernel32" fn CreateFileA(name: [*:0]const u8, access: w.DWORD, share: w.DWORD, security: ?*anyopaque, disposition: w.DWORD, attributes: w.DWORD, template: ?w.HANDLE) callconv(.winapi) ?w.HANDLE;
-pub extern "kernel32" fn Sleep(milliseconds: w.DWORD) callconv(.winapi) void;
 
 pub extern "kernel32" fn VirtualAlloc(address: ?*anyopaque, size: usize, allocation: u32, protection: u32) callconv(.winapi) ?*anyopaque;
 pub extern "kernel32" fn VirtualFree(address: ?*anyopaque, size: usize, operation: u32) callconv(.winapi) i32;
 pub extern "kernel32" fn FlushInstructionCache(process: ?*anyopaque, address: ?*const anyopaque, size: usize) callconv(.winapi) i32;
-
-pub extern "kernel32" fn OutputDebugStringA(message: [*:0]const u8) callconv(.winapi) void;
 
 pub const FindDataW = extern struct {
     attributes: w.DWORD,

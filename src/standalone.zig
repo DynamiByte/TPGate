@@ -4,11 +4,8 @@ const log = std.log.scoped(.tpgate);
 const windows = std.os.windows;
 
 const build_options = @import("build_options");
-const interceptor = @import("interceptor.zig");
-const restore = @import("restore.zig");
-const winapi = @import("winapi.zig");
-
-const tpgate = @import("tpgate.zig");
+const tpgate = @import("tpgate");
+const console = @import("standalone/console.zig");
 
 pub const std_options: std.Options = .{
     .logFn = logFn,
@@ -18,9 +15,6 @@ pub const std_options: std.Options = .{
 const shell = tpgate.Shell(.{
     .tp_shell_dummy_export_name = "TpShellEntry", // see `tpgate.def`
     .mode = .detect, // universal dll
-    .before_restore_begin = beforeRestoreBegin,
-    .on_restore_failed = onFailure,
-    .on_restore_complete = onCompletion,
     .restore = .{
         .dump = .{
             .text = build_options.dump_text,
@@ -29,6 +23,9 @@ const shell = tpgate.Shell(.{
         },
         .blocked_libraries = build_options.blocked,
     },
+    .before_restore_begin = beforeRestoreBegin,
+    .on_restore_failed = onFailure,
+    .on_restore_complete = onCompletion,
 });
 
 const LogWriter = struct {
@@ -39,12 +36,14 @@ const LogWriter = struct {
         self.writer = .{ .buffer = self.buffer[0 .. self.buffer.len - 1], .vtable = &.{ .drain = drain } };
     }
 
+    extern "kernel32" fn OutputDebugStringA(message: [*:0]const u8) callconv(.winapi) void;
+
     fn drain(writer: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
         const self: *LogWriter = @alignCast(@fieldParentPtr("writer", writer));
         if (writer.end != 0) {
             self.buffer[writer.end] = 0;
-            winapi.OutputDebugStringA(self.buffer[0..writer.end :0].ptr);
-            if (comptime build_options.console) @import("console.zig").write(self.buffer[0..writer.end]);
+            OutputDebugStringA(self.buffer[0..writer.end :0].ptr);
+            if (comptime build_options.console) console.write(self.buffer[0..writer.end]);
             writer.end = 0;
         }
         var written: usize = 0;
@@ -63,14 +62,14 @@ const LogWriter = struct {
     fn finish(self: *LogWriter) void {
         const length = self.writer.end;
         if (length == 0) {
-            if (comptime build_options.console) @import("console.zig").write("\n");
+            if (comptime build_options.console) console.write("\n");
             return;
         }
         self.buffer[length] = 0;
-        winapi.OutputDebugStringA(self.buffer[0..length :0].ptr);
+        OutputDebugStringA(self.buffer[0..length :0].ptr);
         if (comptime build_options.console) {
             self.buffer[length] = '\n';
-            @import("console.zig").write(self.buffer[0 .. length + 1]);
+            console.write(self.buffer[0 .. length + 1]);
         }
         self.writer.end = 0;
     }
@@ -81,8 +80,8 @@ const LogWriter = struct {
             const length = @min(remaining.len, self.buffer.len - 1);
             @memcpy(self.buffer[0..length], remaining[0..length]);
             self.buffer[length] = 0;
-            winapi.OutputDebugStringA(self.buffer[0..length :0].ptr);
-            if (comptime build_options.console) @import("console.zig").write(self.buffer[0..length]);
+            OutputDebugStringA(self.buffer[0..length :0].ptr);
+            if (comptime build_options.console) console.write(self.buffer[0..length]);
             remaining = remaining[length..];
         }
     }
@@ -109,26 +108,36 @@ pub export fn DllMain(module: windows.HINSTANCE, reason: windows.DWORD, _: windo
 
 var console_exists: bool = false;
 
-fn beforeRestoreBegin() void {
-    console_exists = if (build_options.console) @import("console.zig").open() else false;
+fn beforeRestoreBegin() bool {
+    console_exists = if (build_options.console) console.open() else false;
     log.info("entry bootstrap", .{});
+
+    return true;
 }
 
 fn onFailure(err: tpgate.RestoreError) void {
     log.err("pre-entry setup failed: {s}", .{@errorName(err)});
     if (build_options.console and console_exists) {
-        @import("console.zig").waitAfterFailure();
+        console.waitAfterFailure();
     }
 }
 
-fn onCompletion() void {
+fn onCompletion() bool {
+    loadShims() catch |err| switch (err) {
+        error.AlreadyReported => return false,
+    };
+
     log.info("reconstruction complete", .{});
+    return true;
 }
+
+extern "kernel32" fn LoadLibraryA(name: [*:0]const u8) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn GetLastError() callconv(.winapi) windows.DWORD;
 
 fn loadShims() error{AlreadyReported}!void {
     for (build_options.shims) |path| {
-        if (winapi.LoadLibraryA(path) == null) {
-            log.err("DLL {s} load failed: Win32 {d}", .{ path, winapi.GetLastError() });
+        if (LoadLibraryA(path) == null) {
+            log.err("DLL {s} load failed: Win32 {d}", .{ path, GetLastError() });
             return error.AlreadyReported;
         }
     }
