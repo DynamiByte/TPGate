@@ -88,6 +88,7 @@ fn entryBootstrap() callconv(.winapi) windows.DWORD {
             .imports = build_options.dump_imports,
             .sections = build_options.dump_sections,
         },
+        .blocked_libraries = build_options.blocked,
     }) catch |err| {
         std.log.err("pre-entry setup failed: {s}", .{@errorName(err)});
         if (comptime build_options.console) {
@@ -114,6 +115,7 @@ fn tp6Bootstrap(_: usize, _: usize) callconv(.winapi) windows.DWORD {
             .imports = build_options.dump_imports,
             .sections = build_options.dump_sections,
         },
+        .blocked_libraries = build_options.blocked,
     }) catch |err| {
         std.log.err("TP6 pre-entry setup failed: {s}", .{@errorName(err)});
         if (comptime build_options.console) {

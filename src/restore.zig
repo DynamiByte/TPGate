@@ -965,6 +965,7 @@ test "original entry uses the last valid candidate" {
 }
 
 pub const Options = struct {
+    blocked_libraries: []const []const u8,
     dump: struct {
         text: bool,
         sections: bool,
@@ -1199,7 +1200,13 @@ pub fn apply(
     const base = @intFromPtr(winapi.GetModuleHandleW(null));
     if (base == 0) return error.InvalidMainModule;
     logSections(base);
-    hooks.initialize(self_module, base);
+
+    hooks.initialize(.{
+        .self = self_module,
+        .base = base,
+        .blocked_libraries = options.blocked_libraries,
+    });
+
     const code = findProtectedCode(base) orelse return error.ProtectedCodeNotFound;
     std.log.debug("protected code RVA 0x{x}, size 0x{x}", .{ code.rva, code.virtual_size });
     const original_entry = blk: {

@@ -4,9 +4,6 @@ const windows = std.os.windows;
 const HANDLE = windows.HANDLE;
 const DWORD = windows.DWORD;
 
-const build_options = @import("build_options");
-const blocked = build_options.blocked;
-
 const winapi = @import("winapi.zig");
 const HMODULE = winapi.HMODULE;
 
@@ -48,15 +45,25 @@ pub fn patchLoaded() !void {
 }
 
 var self: HMODULE = undefined; // Populated by `initialize`
-var main_base: usize = 0;
+var main_base: usize = undefined; // Populated by `initialize`
+var blocked_libraries: []const []const u8 = undefined; // Populated by `initialize`
+
 var patch_lock = windows.SRWLOCK_INIT;
 const load_names = .{ "LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "GetProcAddress", "FreeLibrary" };
 var original_addresses: [2][load_names.len]usize = undefined;
 var loader_modules: [3]HMODULE = undefined;
 
-pub fn initialize(module: HMODULE, base: usize) void {
-    self = module;
-    main_base = base;
+pub const Options = struct {
+    self: HMODULE,
+    base: usize,
+    blocked_libraries: []const []const u8,
+};
+
+pub fn initialize(options: Options) void {
+    self = options.self;
+    main_base = options.base;
+    blocked_libraries = options.blocked_libraries;
+
     inline for (.{ "kernel32.dll", "kernelbase.dll", "ntdll.dll" }, 0..) |library, library_index| {
         if (winapi.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral(library))) |handle| {
             loader_modules[library_index] = handle;
@@ -167,32 +174,32 @@ test "ACE load matching" {
 }
 
 pub fn loadLibraryA(name: [*:0]const u8) callconv(.winapi) ?HMODULE {
-    if (blocked.len != 0 and isBlockedAscii(std.mem.span(name), blocked)) return self;
+    if (blocked_libraries.len != 0 and isBlockedAscii(std.mem.span(name), blocked_libraries)) return self;
     return patchDependencies(winapi.LoadLibraryA(name));
 }
 
 pub fn loadLibraryW(name: [*:0]const u16) callconv(.winapi) ?HMODULE {
-    if (blocked.len != 0 and isBlockedWide(std.mem.span(name), blocked)) return self;
+    if (blocked_libraries.len != 0 and isBlockedWide(std.mem.span(name), blocked_libraries)) return self;
     return patchDependencies(winapi.LoadLibraryW(name));
 }
 
 pub fn loadLibraryExA(name: [*:0]const u8, file: HANDLE, flags: DWORD) callconv(.winapi) ?HMODULE {
-    if (blocked.len != 0 and isBlockedAscii(std.mem.span(name), blocked)) return self;
+    if (blocked_libraries.len != 0 and isBlockedAscii(std.mem.span(name), blocked_libraries)) return self;
     return patchDependencies(winapi.LoadLibraryExA(name, file, flags));
 }
 
 pub fn loadLibraryExW(name: [*:0]const u16, file: HANDLE, flags: DWORD) callconv(.winapi) ?HMODULE {
-    if (blocked.len != 0 and isBlockedWide(std.mem.span(name), blocked)) return self;
+    if (blocked_libraries.len != 0 and isBlockedWide(std.mem.span(name), blocked_libraries)) return self;
     return patchDependencies(winapi.LoadLibraryExW(name, file, flags));
 }
 
 pub fn getProcAddress(module: HMODULE, name: [*:0]const u8) callconv(.winapi) ?*anyopaque {
-    if (blocked.len != 0 and module == self) return null;
+    if (blocked_libraries.len != 0 and module == self) return null;
     const address = winapi.GetProcAddress(module, name) orelse return null;
     return @ptrFromInt(redirect(@intFromPtr(address)));
 }
 
 pub fn freeLibrary(module: HMODULE) callconv(.winapi) windows.BOOL {
-    if (blocked.len != 0 and module == self) return .TRUE;
+    if (blocked_libraries.len != 0 and module == self) return .TRUE;
     return winapi.FreeLibrary(module);
 }
