@@ -65,6 +65,7 @@ pub fn initialize(options: Options) void {
     main_base = options.base;
     blocked_libraries = options.blocked_libraries;
 
+    // TODO: this amount of indentation is nearly unreadable.
     inline for (.{ "kernel32.dll", "kernelbase.dll", "ntdll.dll" }, 0..) |library, library_index| {
         if (winapi.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral(library))) |handle| {
             loader_modules[library_index] = handle;
@@ -73,13 +74,13 @@ pub fn initialize(options: Options) void {
                     original_addresses[library_index][index] =
                         if (winapi.GetProcAddress(handle, name)) |address| @intFromPtr(address) else 0;
                 }
-            } else {
-                log.err("loader module {s} not present", .{library});
+            }
+        } else {
+            log.err("loader module {s} not present", .{library});
 
-                if (library_index < original_addresses.len) {
-                    inline for (0..load_names.len) |index| {
-                        original_addresses[library_index][index] = 0;
-                    }
+            if (library_index < original_addresses.len) {
+                inline for (0..load_names.len) |index| {
+                    original_addresses[library_index][index] = 0;
                 }
             }
         }
