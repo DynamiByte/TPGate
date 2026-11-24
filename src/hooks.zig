@@ -1,33 +1,25 @@
 // library loader hooks
 const std = @import("std");
-const fragments = @import("fragments.zig");
 const windows = std.os.windows;
+const HANDLE = windows.HANDLE;
+const DWORD = windows.DWORD;
 
 const build_options = @import("build_options");
 const blocked = build_options.blocked;
 const shims = build_options.shims;
 
-const BOOL = i32;
-const DWORD = u32;
-const HANDLE = ?*anyopaque;
-const HMODULE = ?*anyopaque;
+const winapi = @import("winapi.zig");
+const HMODULE = winapi.HMODULE;
 
-extern "kernel32" fn LoadLibraryA(name: [*:0]const u8) callconv(.winapi) HMODULE;
-extern "kernel32" fn LoadLibraryW(name: [*:0]const u16) callconv(.winapi) HMODULE;
-extern "kernel32" fn LoadLibraryExA(name: [*:0]const u8, file: HANDLE, flags: DWORD) callconv(.winapi) HMODULE;
-extern "kernel32" fn LoadLibraryExW(name: [*:0]const u16, file: HANDLE, flags: DWORD) callconv(.winapi) HMODULE;
-extern "kernel32" fn GetProcAddress(module: HMODULE, name: [*:0]const u8) callconv(.winapi) ?*anyopaque;
-extern "kernel32" fn FreeLibrary(module: HMODULE) callconv(.winapi) BOOL;
-extern "kernel32" fn GetModuleHandleW(name: ?[*:0]const u16) callconv(.winapi) HMODULE;
-extern "kernel32" fn VirtualProtect(address: ?*anyopaque, size: usize, protection: DWORD, old: *DWORD) callconv(.winapi) BOOL;
-extern "kernel32" fn K32EnumProcessModules(process: HANDLE, modules: [*]HMODULE, bytes: DWORD, needed: *DWORD) callconv(.winapi) BOOL;
-extern "kernel32" fn GetLastError() callconv(.winapi) DWORD;
+const fragments = @import("fragments.zig");
 
-fn patchDependencies(module: HMODULE) HMODULE {
-    if (module == null or module == self or isSystemLoader(module)) return module;
+fn patchDependencies(module_maybe: ?HMODULE) ?HMODULE {
+    const module = module_maybe orelse return null;
+
+    if (module == self or isSystemLoader(module)) return module;
     patchLoaded() catch |err| {
         std.log.err("loaded module patch failed: {s}", .{@errorName(err)});
-        _ = FreeLibrary(module);
+        _ = winapi.FreeLibrary(module);
         return null;
     };
     return module;
@@ -40,8 +32,8 @@ pub fn patchLoaded() !void {
     var modules: []HMODULE = &stack;
     while (true) {
         var needed: DWORD = 0;
-        if (K32EnumProcessModules(@ptrFromInt(std.math.maxInt(usize)), modules.ptr, @intCast(modules.len * @sizeOf(HMODULE)), &needed) == 0) {
-            std.log.err("module enumeration failed: Win32 {d}", .{GetLastError()});
+        if (winapi.K32EnumProcessModules(@ptrFromInt(std.math.maxInt(usize)), modules.ptr, @intCast(modules.len * @sizeOf(HMODULE)), &needed) == .FALSE) {
+            std.log.err("module enumeration failed: Win32 {d}", .{winapi.GetLastError()});
             return error.ModuleEnumerationFailed;
         }
         if (needed <= modules.len * @sizeOf(HMODULE)) {
@@ -56,7 +48,7 @@ pub fn patchLoaded() !void {
     }
 }
 
-var self: HMODULE = null;
+var self: HMODULE = undefined; // Populated by `initialize`
 var main_base: usize = 0;
 var patch_lock = windows.SRWLOCK_INIT;
 const load_names = .{ "LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "GetProcAddress", "FreeLibrary" };
@@ -65,8 +57,8 @@ var loader_modules: [3]HMODULE = undefined;
 
 pub fn loadShims() !void {
     for (shims) |path| {
-        if (LoadLibraryA(path) == null) {
-            std.log.err("DLL {s} load failed: Win32 {d}", .{ path, GetLastError() });
+        if (winapi.LoadLibraryA(path) == null) {
+            std.log.err("DLL {s} load failed: Win32 {d}", .{ path, winapi.GetLastError() });
             return error.ShimLoadFailed;
         }
     }
@@ -76,15 +68,21 @@ pub fn initialize(module: HMODULE, base: usize) void {
     self = module;
     main_base = base;
     inline for (.{ "kernel32.dll", "kernelbase.dll", "ntdll.dll" }, 0..) |library, library_index| {
-        const handle = GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral(library));
-        loader_modules[library_index] = handle;
-        if (handle == null) std.log.err("loader module {s} not present", .{library});
-        if (library_index < original_addresses.len) {
-            inline for (load_names, 0..) |name, index| {
-                original_addresses[library_index][index] = if (handle) |loaded|
-                    if (GetProcAddress(loaded, name)) |address| @intFromPtr(address) else 0
-                else
-                    0;
+        if (winapi.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral(library))) |handle| {
+            loader_modules[library_index] = handle;
+            if (library_index < original_addresses.len) {
+                inline for (load_names, 0..) |name, index| {
+                    original_addresses[library_index][index] =
+                        if (winapi.GetProcAddress(handle, name)) |address| @intFromPtr(address) else 0;
+                }
+            } else {
+                std.log.err("loader module {s} not present", .{library});
+
+                if (library_index < original_addresses.len) {
+                    inline for (0..load_names.len) |index| {
+                        original_addresses[library_index][index] = 0;
+                    }
+                }
             }
         }
     }
@@ -106,8 +104,9 @@ fn isSystemLoader(module: HMODULE) bool {
 }
 
 // resolved import slots
-fn patch(module: HMODULE) !void {
-    if (module == null or module == self or isSystemLoader(module)) return;
+fn patch(module_maybe: ?HMODULE) !void {
+    const module = module_maybe orelse return;
+    if (module == self or isSystemLoader(module)) return;
     windows.ntdll.RtlAcquireSRWLockExclusive(&patch_lock);
     defer windows.ntdll.RtlReleaseSRWLockExclusive(&patch_lock);
     const base = @intFromPtr(module);
@@ -123,14 +122,14 @@ fn patch(module: HMODULE) !void {
                 const replacement = redirect(slot.*);
                 if (replacement != slot.*) {
                     var old: DWORD = 0;
-                    if (VirtualProtect(slot, @sizeOf(usize), 0x04, &old) == 0) {
-                        std.log.err("hook slot 0x{x} protection failed: Win32 {d}", .{ @intFromPtr(slot), GetLastError() });
+                    if (winapi.VirtualProtect(slot, @sizeOf(usize), 0x04, &old) == .FALSE) {
+                        std.log.err("hook slot 0x{x} protection failed: Win32 {d}", .{ @intFromPtr(slot), winapi.GetLastError() });
                         return error.HookProtectionFailed;
                     }
                     slot.* = replacement;
                     var ignored: DWORD = 0;
-                    if (VirtualProtect(slot, @sizeOf(usize), old, &ignored) == 0) {
-                        std.log.warn("hook slot 0x{x} protection restore failed: Win32 {d}", .{ @intFromPtr(slot), GetLastError() });
+                    if (winapi.VirtualProtect(slot, @sizeOf(usize), old, &ignored) == .FALSE) {
+                        std.log.warn("hook slot 0x{x} protection restore failed: Win32 {d}", .{ @intFromPtr(slot), winapi.GetLastError() });
                     }
                 }
                 slot = @ptrFromInt(@intFromPtr(slot) + @sizeOf(usize));
@@ -177,33 +176,33 @@ test "ACE load matching" {
     try std.testing.expect(!isBlockedWide(perfsight_wide[0..perfsight_wide.len], sample));
 }
 
-pub fn loadLibraryA(name: [*:0]const u8) callconv(.winapi) HMODULE {
+pub fn loadLibraryA(name: [*:0]const u8) callconv(.winapi) ?HMODULE {
     if (blocked.len != 0 and isBlockedAscii(std.mem.span(name), blocked)) return self;
-    return patchDependencies(LoadLibraryA(name));
+    return patchDependencies(winapi.LoadLibraryA(name));
 }
 
-pub fn loadLibraryW(name: [*:0]const u16) callconv(.winapi) HMODULE {
+pub fn loadLibraryW(name: [*:0]const u16) callconv(.winapi) ?HMODULE {
     if (blocked.len != 0 and isBlockedWide(std.mem.span(name), blocked)) return self;
-    return patchDependencies(LoadLibraryW(name));
+    return patchDependencies(winapi.LoadLibraryW(name));
 }
 
-pub fn loadLibraryExA(name: [*:0]const u8, file: HANDLE, flags: DWORD) callconv(.winapi) HMODULE {
+pub fn loadLibraryExA(name: [*:0]const u8, file: HANDLE, flags: DWORD) callconv(.winapi) ?HMODULE {
     if (blocked.len != 0 and isBlockedAscii(std.mem.span(name), blocked)) return self;
-    return patchDependencies(LoadLibraryExA(name, file, flags));
+    return patchDependencies(winapi.LoadLibraryExA(name, file, flags));
 }
 
-pub fn loadLibraryExW(name: [*:0]const u16, file: HANDLE, flags: DWORD) callconv(.winapi) HMODULE {
+pub fn loadLibraryExW(name: [*:0]const u16, file: HANDLE, flags: DWORD) callconv(.winapi) ?HMODULE {
     if (blocked.len != 0 and isBlockedWide(std.mem.span(name), blocked)) return self;
-    return patchDependencies(LoadLibraryExW(name, file, flags));
+    return patchDependencies(winapi.LoadLibraryExW(name, file, flags));
 }
 
 pub fn getProcAddress(module: HMODULE, name: [*:0]const u8) callconv(.winapi) ?*anyopaque {
     if (blocked.len != 0 and module == self) return null;
-    const address = GetProcAddress(module, name) orelse return null;
+    const address = winapi.GetProcAddress(module, name) orelse return null;
     return @ptrFromInt(redirect(@intFromPtr(address)));
 }
 
-pub fn freeLibrary(module: HMODULE) callconv(.winapi) BOOL {
-    if (blocked.len != 0 and module == self) return 1;
-    return FreeLibrary(module);
+pub fn freeLibrary(module: HMODULE) callconv(.winapi) windows.BOOL {
+    if (blocked.len != 0 and module == self) return .TRUE;
+    return winapi.FreeLibrary(module);
 }

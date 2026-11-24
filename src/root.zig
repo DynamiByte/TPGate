@@ -1,17 +1,16 @@
 // tpshell entry bootstrap
 const std = @import("std");
+const windows = std.os.windows;
+
 const build_options = @import("build_options");
 const interceptor = @import("interceptor.zig");
 const restore = @import("restore.zig");
-
-const windows = std.os.windows;
+const winapi = @import("winapi.zig");
 
 pub const std_options: std.Options = .{
     .logFn = logFn,
     .log_level = if (build_options.debug) .debug else .info,
 };
-
-extern "kernel32" fn OutputDebugStringA(message: [*:0]const u8) callconv(.winapi) void;
 
 const LogWriter = struct {
     buffer: [512]u8 = undefined,
@@ -25,7 +24,7 @@ const LogWriter = struct {
         const self: *LogWriter = @alignCast(@fieldParentPtr("writer", writer));
         if (writer.end != 0) {
             self.buffer[writer.end] = 0;
-            OutputDebugStringA(self.buffer[0..writer.end :0].ptr);
+            winapi.OutputDebugStringA(self.buffer[0..writer.end :0].ptr);
             if (comptime build_options.console) @import("console.zig").write(self.buffer[0..writer.end]);
             writer.end = 0;
         }
@@ -49,7 +48,7 @@ const LogWriter = struct {
             return;
         }
         self.buffer[length] = 0;
-        OutputDebugStringA(self.buffer[0..length :0].ptr);
+        winapi.OutputDebugStringA(self.buffer[0..length :0].ptr);
         if (comptime build_options.console) {
             self.buffer[length] = '\n';
             @import("console.zig").write(self.buffer[0 .. length + 1]);
@@ -63,7 +62,7 @@ const LogWriter = struct {
             const length = @min(remaining.len, self.buffer.len - 1);
             @memcpy(self.buffer[0..length], remaining[0..length]);
             self.buffer[length] = 0;
-            OutputDebugStringA(self.buffer[0..length :0].ptr);
+            winapi.OutputDebugStringA(self.buffer[0..length :0].ptr);
             if (comptime build_options.console) @import("console.zig").write(self.buffer[0..length]);
             remaining = remaining[length..];
         }

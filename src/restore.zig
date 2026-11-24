@@ -2,50 +2,18 @@
 
 const std = @import("std");
 const coff = std.coff;
+const windows = std.os.windows;
+const BOOL = windows.BOOL;
+const DWORD = windows.DWORD;
+const HANDLE = windows.HANDLE;
+
 const hooks = @import("hooks.zig");
 const recipe = @import("recipe.zig");
 const compression = @import("compression.zig");
 
-const BOOL = i32;
-const DWORD = u32;
-const HANDLE = ?*anyopaque;
-const HMODULE = ?*anyopaque;
+const winapi = @import("winapi.zig");
+const HMODULE = winapi.HMODULE;
 
-extern "kernel32" fn GetModuleHandleW(name: ?[*:0]const u16) callconv(.winapi) HMODULE;
-extern "kernel32" fn GetModuleFileNameW(module: HMODULE, name: [*]u16, size: DWORD) callconv(.winapi) DWORD;
-extern "kernel32" fn GetSystemDirectoryW(name: [*]u16, size: DWORD) callconv(.winapi) DWORD;
-extern "kernel32" fn LoadLibraryW(name: [*:0]const u16) callconv(.winapi) HMODULE;
-extern "kernel32" fn LoadLibraryExW(name: [*:0]const u16, file: HANDLE, flags: DWORD) callconv(.winapi) HMODULE;
-extern "kernel32" fn FreeLibrary(module: HMODULE) callconv(.winapi) BOOL;
-extern "kernel32" fn GetProcAddress(module: HMODULE, name: [*:0]const u8) callconv(.winapi) ?*anyopaque;
-extern "kernel32" fn FindFirstFileW(name: [*:0]const u16, data: *FindDataW) callconv(.winapi) HANDLE;
-extern "kernel32" fn FindNextFileW(handle: HANDLE, data: *FindDataW) callconv(.winapi) BOOL;
-extern "kernel32" fn FindClose(handle: HANDLE) callconv(.winapi) BOOL;
-extern "kernel32" fn VirtualProtect(address: ?*anyopaque, size: usize, new_protect: DWORD, old_protect: *DWORD) callconv(.winapi) BOOL;
-extern "kernel32" fn GetLastError() callconv(.winapi) DWORD;
-
-const PAGE_EXECUTE_READWRITE: DWORD = 0x40;
-const PAGE_READWRITE: DWORD = 0x04;
-const FILE_ATTRIBUTE_DIRECTORY: DWORD = 0x10;
-const DONT_RESOLVE_DLL_REFERENCES: DWORD = 0x00000001;
-const INVALID_HANDLE_VALUE: usize = std.math.maxInt(usize);
-
-const FindDataW = extern struct {
-    attributes: DWORD,
-    creation_time: std.os.windows.FILETIME,
-    last_access_time: std.os.windows.FILETIME,
-    last_write_time: std.os.windows.FILETIME,
-    file_size_high: DWORD,
-    file_size_low: DWORD,
-    reserved0: DWORD,
-    reserved1: DWORD,
-    filename: [260]u16,
-    alternate_filename: [14]u16,
-};
-
-const IMPORT_ORDINAL_FLAG: u64 = @as(u64, 1) << 63;
-const IMPORT_INVALID_RUN_LIMIT: usize = 64;
-const IMPORT_SCORE_SLOTS: usize = 2048;
 const ProtectedCode = struct {
     rva: u32,
     virtual_size: u32,
@@ -379,8 +347,8 @@ fn decryptText(
     std.log.debug("decrypting code RVA 0x{x}, size 0x{x}", .{ code.rva, code.virtual_size });
     const e_step = key.step *% 4096;
     var old_protect: DWORD = 0;
-    if (VirtualProtect(@ptrFromInt(text), code.virtual_size, PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
-        std.log.err("text protection failed: Win32 {d}", .{GetLastError()});
+    if (winapi.VirtualProtect(@ptrFromInt(text), code.virtual_size, winapi.PAGE_EXECUTE_READWRITE, &old_protect) == .FALSE) {
+        std.log.err("text protection failed: Win32 {d}", .{winapi.GetLastError()});
         return error.TextProtectionFailed;
     }
 
@@ -426,8 +394,8 @@ fn decryptText(
     }
 
     var ignored: DWORD = 0;
-    if (VirtualProtect(@ptrFromInt(text), code.virtual_size, old_protect, &ignored) == 0) {
-        std.log.warn("text protection restore failed: Win32 {d}", .{GetLastError()});
+    if (winapi.VirtualProtect(@ptrFromInt(text), code.virtual_size, old_protect, &ignored) == .FALSE) {
+        std.log.warn("text protection restore failed: Win32 {d}", .{winapi.GetLastError()});
     }
     if (dump_contents)
         @import("dumps.zig").writeFile("decrypted_text.bin", bytes[0..code.virtual_size]);
@@ -459,16 +427,16 @@ fn decompressSection(
     const destination = base + rva;
     const restored_size = @max(output.len, virtual_size);
     var old_protect: DWORD = 0;
-    if (VirtualProtect(@ptrFromInt(destination), restored_size, PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
-        std.log.err("section 0x{x} protection failed: Win32 {d}", .{ rva, GetLastError() });
+    if (winapi.VirtualProtect(@ptrFromInt(destination), restored_size, winapi.PAGE_EXECUTE_READWRITE, &old_protect) == .FALSE) {
+        std.log.err("section 0x{x} protection failed: Win32 {d}", .{ rva, winapi.GetLastError() });
         return error.SectionProtectionFailed;
     }
     const bytes = @as([*]u8, @ptrFromInt(destination))[0..restored_size];
     @memcpy(bytes[0..output.len], output);
     @memset(bytes[output.len..], 0);
     var ignored: DWORD = 0;
-    if (VirtualProtect(@ptrFromInt(destination), restored_size, old_protect, &ignored) == 0) {
-        std.log.warn("section 0x{x} protection restore failed: Win32 {d}", .{ rva, GetLastError() });
+    if (winapi.VirtualProtect(@ptrFromInt(destination), restored_size, old_protect, &ignored) == .FALSE) {
+        std.log.warn("section 0x{x} protection restore failed: Win32 {d}", .{ rva, winapi.GetLastError() });
     }
 
     if (dump_contents) dumpSection(rva, output);
@@ -521,14 +489,14 @@ fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool) !void 
             if (output.len != padded_size) continue;
             var old_protect: DWORD = 0;
             const destination: [*]u8 = @ptrFromInt(base + section.virtual_address);
-            if (VirtualProtect(destination, output.len, PAGE_READWRITE, &old_protect) == 0) {
-                std.log.err("TP6 section 0x{x} protection failed: Win32 {d}", .{ section.virtual_address, GetLastError() });
+            if (winapi.VirtualProtect(destination, output.len, winapi.PAGE_READWRITE, &old_protect) == .FALSE) {
+                std.log.err("TP6 section 0x{x} protection failed: Win32 {d}", .{ section.virtual_address, winapi.GetLastError() });
                 return error.SectionProtectionFailed;
             }
             @memcpy(destination[0..output.len], output);
             var ignored: DWORD = 0;
-            if (VirtualProtect(destination, output.len, old_protect, &ignored) == 0) {
-                std.log.warn("TP6 section 0x{x} protection restore failed: Win32 {d}", .{ section.virtual_address, GetLastError() });
+            if (winapi.VirtualProtect(destination, output.len, old_protect, &ignored) == .FALSE) {
+                std.log.warn("TP6 section 0x{x} protection restore failed: Win32 {d}", .{ section.virtual_address, winapi.GetLastError() });
             }
             if (dump_contents) dumpSection(section.virtual_address, output);
             restored = true;
@@ -543,7 +511,7 @@ fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool) !void 
 
 // protected imports
 fn isImportOrdinal(value: u64) bool {
-    return value & IMPORT_ORDINAL_FLAG != 0 and value & ~IMPORT_ORDINAL_FLAG <= 0xFFFF;
+    return value & winapi.IMPORT_ORDINAL_FLAG != 0 and value & ~winapi.IMPORT_ORDINAL_FLAG <= 0xFFFF;
 }
 
 fn isImportRecordPointer(value: u64, section_rva: u32, section_size: u32) bool {
@@ -552,7 +520,7 @@ fn isImportRecordPointer(value: u64, section_rva: u32, section_size: u32) bool {
 }
 
 fn importSectionScore(base: usize, section_rva: u32, section_size: u32) usize {
-    const slot_count = @min(@as(usize, section_size) / 8, IMPORT_SCORE_SLOTS);
+    const slot_count = @min(@as(usize, section_size) / 8, winapi.IMPORT_SCORE_SLOTS);
     var score: usize = 0;
     var slot: usize = 0;
     while (slot < slot_count) : (slot += 1) {
@@ -612,7 +580,7 @@ fn findProtectedImports(base: usize) ?ProtectedImports {
             table_slots = slot + 1;
         } else {
             invalid_run += 1;
-            if (pointer_slots >= 32 and invalid_run >= IMPORT_INVALID_RUN_LIMIT) break;
+            if (pointer_slots >= 32 and invalid_run >= winapi.IMPORT_INVALID_RUN_LIMIT) break;
         }
     }
     if (pointer_slots < 32) return null;
@@ -653,7 +621,7 @@ fn findModuleInDirectory(
     directory: []const u16,
     wanted_hash: u64,
     expected_name_length: usize,
-) HMODULE {
+) ?HMODULE {
     var pattern: [4096]u16 = undefined;
     if (directory.len + 3 > pattern.len) return null;
     @memcpy(pattern[0..directory.len], directory);
@@ -661,13 +629,13 @@ fn findModuleInDirectory(
     pattern[directory.len + 1] = '*';
     pattern[directory.len + 2] = 0;
 
-    var data: FindDataW = undefined;
-    const search = FindFirstFileW(@ptrCast(&pattern), &data);
-    if (@intFromPtr(search) == 0 or @intFromPtr(search) == INVALID_HANDLE_VALUE) return null;
-    defer _ = FindClose(search);
+    var data: winapi.FindDataW = undefined;
+    const search = winapi.FindFirstFileW(@ptrCast(&pattern), &data);
+    if (@intFromPtr(search) == 0 or @intFromPtr(search) == winapi.INVALID_HANDLE_VALUE) return null;
+    defer _ = winapi.FindClose(search);
 
     while (true) {
-        if (data.attributes & FILE_ATTRIBUTE_DIRECTORY == 0) {
+        if (data.attributes & winapi.FILE_ATTRIBUTE_DIRECTORY == 0) {
             const length = std.mem.indexOfScalar(u16, &data.filename, 0) orelse data.filename.len;
             const filename = data.filename[0..length];
             if ((expected_name_length == 0 or length == expected_name_length) and
@@ -679,10 +647,10 @@ fn findModuleInDirectory(
                 full_path[directory.len] = '\\';
                 @memcpy(full_path[directory.len + 1 ..][0..filename.len], filename);
                 full_path[directory.len + 1 + filename.len] = 0;
-                return LoadLibraryW(@ptrCast(&full_path));
+                return winapi.LoadLibraryW(@ptrCast(&full_path));
             }
         }
-        if (FindNextFileW(search, &data) == 0) break;
+        if (winapi.FindNextFileW(search, &data) == .FALSE) break;
     }
     return null;
 }
@@ -691,7 +659,7 @@ fn namespaceRange(offset: u32, length: usize, namespace_size: u32) bool {
     return offset <= namespace_size and length <= @as(usize, namespace_size - offset);
 }
 
-fn loadApiSetHost(namespace: usize, namespace_size: u32, value_offset: u32, value_count: u32) HMODULE {
+fn loadApiSetHost(namespace: usize, namespace_size: u32, value_offset: u32, value_count: u32) ?HMODULE {
     if (value_count == 0 or value_count > 256 or
         !namespaceRange(value_offset, @as(usize, value_count) * 20, namespace_size)) return null;
     var selected: ?usize = null;
@@ -712,12 +680,12 @@ fn loadApiSetHost(namespace: usize, namespace_size: u32, value_offset: u32, valu
     const source: [*]const u16 = @ptrFromInt(namespace + host_offset);
     @memcpy(host[0..host_length], source[0..host_length]);
     host[host_length] = 0;
-    return LoadLibraryW(@ptrCast(&host));
+    return winapi.LoadLibraryW(@ptrCast(&host));
 }
 
 const ApiSetLookup = struct {
     matched: bool = false,
-    module: HMODULE = null,
+    module: ?HMODULE = null,
 };
 
 fn findApiSetPass(
@@ -776,13 +744,13 @@ fn findApiSetPass(
     return .{};
 }
 
-fn findApiSetModule(wanted_hash: u64, expected_name_length: usize) HMODULE {
-    const schema = LoadLibraryExW(
+fn findApiSetModule(wanted_hash: u64, expected_name_length: usize) ?HMODULE {
+    const schema = winapi.LoadLibraryExW(
         std.unicode.utf8ToUtf16LeStringLiteral("apisetschema.dll"),
         null,
-        DONT_RESOLVE_DLL_REFERENCES,
+        winapi.DONT_RESOLVE_DLL_REFERENCES,
     ) orelse return null;
-    defer _ = FreeLibrary(schema);
+    defer _ = winapi.FreeLibrary(schema);
     const base = @intFromPtr(schema);
     if (rd16(base) != 0x5a4d) return null;
     const pe = base + rd32(base + 0x3c);
@@ -826,11 +794,11 @@ fn findApiSetModule(wanted_hash: u64, expected_name_length: usize) HMODULE {
     ).module;
 }
 
-fn findModule(wanted_hash: u64, expected_name_length: usize) HMODULE {
+fn findModule(wanted_hash: u64, expected_name_length: usize) ?HMODULE {
     if (findApiSetModule(wanted_hash, expected_name_length)) |module| return module;
 
     var game_path: [4096]u16 = undefined;
-    const game_length = GetModuleFileNameW(null, &game_path, @intCast(game_path.len));
+    const game_length = winapi.GetModuleFileNameW(null, &game_path, @intCast(game_path.len));
     if (game_length != 0 and game_length < game_path.len) {
         if (std.mem.lastIndexOfAny(u16, game_path[0..game_length], &.{ '\\', '/' })) |slash| {
             if (findModuleInDirectory(game_path[0..slash], wanted_hash, expected_name_length)) |module| {
@@ -840,7 +808,7 @@ fn findModule(wanted_hash: u64, expected_name_length: usize) HMODULE {
     }
 
     var system_path: [4096]u16 = undefined;
-    const system_length = GetSystemDirectoryW(&system_path, @intCast(system_path.len));
+    const system_length = winapi.GetSystemDirectoryW(&system_path, @intCast(system_path.len));
     if (system_length != 0 and system_length < system_path.len) {
         if (findModuleInDirectory(system_path[0..system_length], wanted_hash, expected_name_length)) |module| {
             return module;
@@ -875,16 +843,16 @@ fn resolveNamed(module: HMODULE, wanted_hash: u64) ?NamedImport {
     if (wanted_hash == combinedHashAscii("FreeLibrary")) return .{ .name = "FreeLibrary", .ptr = &hooks.freeLibrary };
     if (wanted_hash == combinedHashAscii("??4?$_Iosb@H@std@@QEAAAEAV01@$$QEAV01@@Z")) return .{ .name = "??4?$_Iosb@H@std@@QEAAAEAV01@$$QEAV01@@Z", .ptr = &iosbAssignIdentity };
     if (wanted_hash == combinedHashAscii("NtdllDefWindowProc_A")) {
-        const user32 = LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("user32.dll")) orelse return null;
-        return .{ .name = "NtdllDefWindowProc_A", .ptr = GetProcAddress(user32, "DefWindowProcA") };
+        const user32 = winapi.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("user32.dll")) orelse return null;
+        return .{ .name = "NtdllDefWindowProc_A", .ptr = winapi.GetProcAddress(user32, "DefWindowProcA") };
     }
     if (wanted_hash == combinedHashAscii("NtdllDefWindowProc_W")) {
-        const user32 = LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("user32.dll")) orelse return null;
-        return .{ .name = "NtdllDefWindowProc_W", .ptr = GetProcAddress(user32, "DefWindowProcW") };
+        const user32 = winapi.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("user32.dll")) orelse return null;
+        return .{ .name = "NtdllDefWindowProc_W", .ptr = winapi.GetProcAddress(user32, "DefWindowProcW") };
     }
     if (wanted_hash == combinedHashAscii("RtlGetCurrentProcessorNumber")) {
-        const ntdll = LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("ntdll.dll")) orelse return null;
-        return .{ .name = "RtlGetCurrentProcessorNumber", .ptr = GetProcAddress(ntdll, "NtGetCurrentProcessorNumber") };
+        const ntdll = winapi.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("ntdll.dll")) orelse return null;
+        return .{ .name = "RtlGetCurrentProcessorNumber", .ptr = winapi.GetProcAddress(ntdll, "NtGetCurrentProcessorNumber") };
     }
 
     const module_base = @intFromPtr(module);
@@ -912,7 +880,7 @@ fn resolveNamed(module: HMODULE, wanted_hash: u64) ?NamedImport {
         const length = std.mem.indexOfScalar(u8, bytes[0..maximum], 0) orelse continue;
         if (combinedHashAscii(bytes[0..length]) != wanted_hash) continue;
         const name: [*:0]const u8 = @ptrCast(bytes);
-        return .{ .name = name, .ptr = GetProcAddress(module, name) };
+        return .{ .name = name, .ptr = winapi.GetProcAddress(module, name) };
     }
     return null;
 }
@@ -920,14 +888,14 @@ fn resolveNamed(module: HMODULE, wanted_hash: u64) ?NamedImport {
 fn writeImport(base: usize, target_rva: u32, address: usize) !void {
     const target = base + target_rva;
     var old_protect: DWORD = 0;
-    if (VirtualProtect(@ptrFromInt(target), @sizeOf(usize), PAGE_READWRITE, &old_protect) == 0) {
-        std.log.err("import slot 0x{x} protection failed: Win32 {d}", .{ target_rva, GetLastError() });
+    if (winapi.VirtualProtect(@ptrFromInt(target), @sizeOf(usize), winapi.PAGE_READWRITE, &old_protect) == .FALSE) {
+        std.log.err("import slot 0x{x} protection failed: Win32 {d}", .{ target_rva, winapi.GetLastError() });
         return error.ImportProtectionFailed;
     }
     @as(*align(1) usize, @ptrFromInt(target)).* = address;
     var ignored: DWORD = 0;
-    if (VirtualProtect(@ptrFromInt(target), @sizeOf(usize), old_protect, &ignored) == 0) {
-        std.log.warn("import slot 0x{x} protection restore failed: Win32 {d}", .{ target_rva, GetLastError() });
+    if (winapi.VirtualProtect(@ptrFromInt(target), @sizeOf(usize), old_protect, &ignored) == .FALSE) {
+        std.log.warn("import slot 0x{x} protection restore failed: Win32 {d}", .{ target_rva, winapi.GetLastError() });
     }
 }
 
@@ -1055,28 +1023,27 @@ fn restoreImports(base: usize, mode: Mode, comptime dump: bool) !void {
     var cache_count: usize = 0;
 
     for (decoded.records, 0..) |record, index| {
-        var module: HMODULE = null;
-        for (cache[0..cache_count]) |cached| {
-            if (cached.hash == record.module_hash) {
-                module = cached.module;
-                break;
+        const module: HMODULE = module: {
+            for (cache[0..cache_count]) |cached| {
+                if (cached.hash == record.module_hash) {
+                    break :module cached.module;
+                }
+            } else {
+                const encoded_length: u32 = @truncate(record.metadata >> 32);
+                const expected_length: usize = if (encoded_length >= 2) encoded_length - 2 else 0;
+                const module = findModule(record.module_hash, expected_length) orelse {
+                    std.log.err("import module hash 0x{x} not found for slot 0x{x}", .{ record.module_hash, record.slot_rva });
+                    return error.ImportModuleNotFound;
+                };
+                cache[cache_count] = .{ .hash = record.module_hash, .module = module };
+                cache_count += 1;
+                break :module module;
             }
-        }
-        if (module == null) {
-            const encoded_length: u32 = @truncate(record.metadata >> 32);
-            const expected_length: usize = if (encoded_length >= 2) encoded_length - 2 else 0;
-            module = findModule(record.module_hash, expected_length);
-            if (module == null) {
-                std.log.err("import module hash 0x{x} not found for slot 0x{x}", .{ record.module_hash, record.slot_rva });
-                return error.ImportModuleNotFound;
-            }
-            cache[cache_count] = .{ .hash = record.module_hash, .module = module };
-            cache_count += 1;
-        }
+        };
 
         var address: *const anyopaque = undefined;
         if (record.ordinal != 0) {
-            address = GetProcAddress(module, @ptrFromInt(@as(usize, record.ordinal))) orelse {
+            address = winapi.GetProcAddress(module, @ptrFromInt(@as(usize, record.ordinal))) orelse {
                 std.log.err("import ordinal {d} missing in module 0x{x} at slot 0x{x}", .{ record.ordinal, record.module_hash, record.slot_rva });
                 return error.ImportOrdinalNotFound;
             };
@@ -1097,7 +1064,7 @@ fn restoreImports(base: usize, mode: Mode, comptime dump: bool) !void {
 }
 
 pub fn protectionMode() Mode {
-    const base = @intFromPtr(GetModuleHandleW(null));
+    const base = @intFromPtr(winapi.GetModuleHandleW(null));
     if (base == 0 or rd16(base) != 0x5a4d) return .std;
     const pe = base + rd32(base + 0x3c);
     if (rd32(pe) != 0x00004550) return .std;
@@ -1191,7 +1158,7 @@ test "tp6 entry is uncovered trampoline" {
 }
 
 pub fn protectedEntry() !usize {
-    const base = @intFromPtr(GetModuleHandleW(null));
+    const base = @intFromPtr(winapi.GetModuleHandleW(null));
     if (base == 0 or rd16(base) != 0x5A4D) return error.InvalidMainModule;
     const pe = base + rd32(base + 0x3C);
     if (rd32(pe) != 0x00004550) return error.InvalidMainModule;
@@ -1200,7 +1167,7 @@ pub fn protectedEntry() !usize {
 }
 
 pub fn disableTlsCallbacks() !void {
-    const base = @intFromPtr(GetModuleHandleW(null));
+    const base = @intFromPtr(winapi.GetModuleHandleW(null));
     if (base == 0 or rd16(base) != 0x5A4D) return error.InvalidMainModule;
     const pe = base + rd32(base + 0x3C);
     if (rd32(pe) != 0x00004550) return error.InvalidMainModule;
@@ -1211,14 +1178,14 @@ pub fn disableTlsCallbacks() !void {
     if (callbacks == 0) return;
 
     var old_protect: DWORD = 0;
-    if (VirtualProtect(@ptrFromInt(callbacks), @sizeOf(usize), PAGE_READWRITE, &old_protect) == 0) {
-        std.log.err("TLS callback protection failed: Win32 {d}", .{GetLastError()});
+    if (winapi.VirtualProtect(@ptrFromInt(callbacks), @sizeOf(usize), winapi.PAGE_READWRITE, &old_protect) == .FALSE) {
+        std.log.err("TLS callback protection failed: Win32 {d}", .{winapi.GetLastError()});
         return error.TlsProtectionFailed;
     }
     @as(*align(1) usize, @ptrFromInt(callbacks)).* = 0;
     var ignored: DWORD = 0;
-    if (VirtualProtect(@ptrFromInt(callbacks), @sizeOf(usize), old_protect, &ignored) == 0) {
-        std.log.warn("TLS callback protection restore failed: Win32 {d}", .{GetLastError()});
+    if (winapi.VirtualProtect(@ptrFromInt(callbacks), @sizeOf(usize), old_protect, &ignored) == .FALSE) {
+        std.log.warn("TLS callback protection restore failed: Win32 {d}", .{winapi.GetLastError()});
     }
 }
 
@@ -1229,7 +1196,7 @@ pub fn apply(
     mode: Mode,
     comptime options: Options,
 ) !usize {
-    const base = @intFromPtr(GetModuleHandleW(null));
+    const base = @intFromPtr(winapi.GetModuleHandleW(null));
     if (base == 0) return error.InvalidMainModule;
     logSections(base);
     hooks.initialize(self_module, base);

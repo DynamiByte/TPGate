@@ -4,11 +4,7 @@ const coff = std.coff;
 const compression = @import("compression.zig");
 const interceptor = @import("interceptor.zig");
 
-extern "kernel32" fn VirtualAlloc(address: ?*anyopaque, size: usize, allocation: u32, protection: u32) callconv(.winapi) ?*anyopaque;
-extern "kernel32" fn VirtualFree(address: ?*anyopaque, size: usize, operation: u32) callconv(.winapi) i32;
-extern "kernel32" fn VirtualProtect(address: ?*anyopaque, size: usize, protection: u32, old: *u32) callconv(.winapi) i32;
-extern "kernel32" fn FlushInstructionCache(process: ?*anyopaque, address: ?*const anyopaque, size: usize) callconv(.winapi) i32;
-extern "kernel32" fn GetLastError() callconv(.winapi) u32;
+const winapi = @import("winapi.zig");
 
 fn rd16(address: usize) u16 {
     return @as(*align(1) const u16, @ptrFromInt(address)).*;
@@ -77,13 +73,13 @@ fn findRun(data: []const u8, layout: Layout) ?Run {
 }
 
 fn restoreRun(data: []const u8, run: Run, layout: Layout) !void {
-    const allocation = VirtualAlloc(null, run.code_size, 0x3000, 0x04) orelse {
-        std.log.err("native fragment allocation failed: Win32 {d}", .{GetLastError()});
+    const allocation = winapi.VirtualAlloc(null, run.code_size, 0x3000, 0x04) orelse {
+        std.log.err("native fragment allocation failed: Win32 {d}", .{winapi.GetLastError()});
         return error.FragmentAllocationFailed;
     };
     var installed = false;
     defer {
-        if (!installed) _ = VirtualFree(allocation, 0, 0x8000);
+        if (!installed) _ = winapi.VirtualFree(allocation, 0, 0x8000);
     }
     const code: [*]u8 = @ptrCast(allocation);
     var offset = run.start;
@@ -99,13 +95,13 @@ fn restoreRun(data: []const u8, run: Run, layout: Layout) !void {
         offset += 16 + item.size;
     }
     var old: u32 = 0;
-    if (VirtualProtect(allocation, run.code_size, 0x20, &old) == 0) {
-        std.log.err("native fragment code protection failed: Win32 {d}", .{GetLastError()});
+    if (winapi.VirtualProtect(allocation, run.code_size, 0x20, &old) == .FALSE) {
+        std.log.err("native fragment code protection failed: Win32 {d}", .{winapi.GetLastError()});
         return error.FragmentCodeProtectionFailed;
     }
     const tail = @as([*]u8, @ptrFromInt(layout.base + layout.tail))[0 .. layout.end - layout.tail];
-    if (VirtualProtect(tail.ptr, tail.len, 0x40, &old) == 0) {
-        std.log.err("native fragment tail protection failed: Win32 {d}", .{GetLastError()});
+    if (winapi.VirtualProtect(tail.ptr, tail.len, 0x40, &old) == .FALSE) {
+        std.log.err("native fragment tail protection failed: Win32 {d}", .{winapi.GetLastError()});
         return error.FragmentTailProtectionFailed;
     }
     offset = run.start;
@@ -121,15 +117,15 @@ fn restoreRun(data: []const u8, run: Run, layout: Layout) !void {
     }
     installed = true;
     var ignored: u32 = 0;
-    if (VirtualProtect(tail.ptr, tail.len, old, &ignored) == 0) {
-        std.log.warn("native fragment tail protection restore failed: Win32 {d}", .{GetLastError()});
+    if (winapi.VirtualProtect(tail.ptr, tail.len, old, &ignored) == .FALSE) {
+        std.log.warn("native fragment tail protection restore failed: Win32 {d}", .{winapi.GetLastError()});
     }
     const process: *anyopaque = @ptrFromInt(std.math.maxInt(usize));
-    if (FlushInstructionCache(process, allocation, run.code_size) == 0) {
-        std.log.warn("native fragment code cache flush failed: Win32 {d}", .{GetLastError()});
+    if (winapi.FlushInstructionCache(process, allocation, run.code_size) == 0) {
+        std.log.warn("native fragment code cache flush failed: Win32 {d}", .{winapi.GetLastError()});
     }
-    if (FlushInstructionCache(process, tail.ptr, tail.len) == 0) {
-        std.log.warn("native fragment tail cache flush failed: Win32 {d}", .{GetLastError()});
+    if (winapi.FlushInstructionCache(process, tail.ptr, tail.len) == 0) {
+        std.log.warn("native fragment tail cache flush failed: Win32 {d}", .{winapi.GetLastError()});
     }
     std.log.debug("restored native fragments in module 0x{x}, {d} bytes", .{ layout.base, run.code_size });
 }

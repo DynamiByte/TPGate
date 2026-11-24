@@ -1,16 +1,8 @@
 // reconstruction dump files
 const std = @import("std");
+const winapi = @import("winapi.zig");
 
 const HANDLE = ?*anyopaque;
-const generic_write = 0x40000000;
-const file_share_all = 0x07;
-const create_always = 2;
-const file_attribute_normal = 0x80;
-
-extern "kernel32" fn CreateFileA([*:0]const u8, u32, u32, ?*anyopaque, u32, u32, HANDLE) callconv(.winapi) HANDLE;
-extern "kernel32" fn WriteFile(HANDLE, [*]const u8, u32, *u32, ?*anyopaque) callconv(.winapi) i32;
-extern "kernel32" fn CloseHandle(HANDLE) callconv(.winapi) i32;
-extern "kernel32" fn GetLastError() callconv(.winapi) u32;
 
 pub const Import = struct {
     module_hash: u64,
@@ -22,19 +14,30 @@ pub const Import = struct {
 };
 
 pub fn writeFile(name: [:0]const u8, data: []const u8) void {
-    const file = CreateFileA(name.ptr, generic_write, file_share_all, null, create_always, file_attribute_normal, null);
-    if (file == null or @intFromPtr(file.?) == std.math.maxInt(usize)) {
-        std.log.warn("dump {s} creation failed: Win32 {d}", .{ name, GetLastError() });
+    const file = winapi.CreateFileA(
+        name.ptr,
+        winapi.GENERIC_WRITE,
+        winapi.FILE_SHARE_ALL,
+        null,
+        winapi.CREATE_ALWAYS,
+        winapi.FILE_ATTRIBUTE_NORMAL,
+        null,
+    ) orelse {
+        std.log.warn("dump {s} creation failed: Win32 {d}", .{ name, winapi.GetLastError() });
+        return;
+    };
+    if (@intFromPtr(file) == std.math.maxInt(usize)) {
+        std.log.warn("dump {s} creation failed: Win32 {d}", .{ name, winapi.GetLastError() });
         return;
     }
-    defer if (CloseHandle(file) == 0) std.log.warn("dump {s} close failed: Win32 {d}", .{ name, GetLastError() });
+    defer _ = std.os.windows.ntdll.NtClose(file);
 
     var remaining = data;
     while (remaining.len != 0) {
         var written: u32 = 0;
         const count: u32 = @intCast(@min(remaining.len, std.math.maxInt(u32)));
-        if (WriteFile(file, remaining.ptr, count, &written, null) == 0) {
-            std.log.warn("dump {s} write failed: Win32 {d}", .{ name, GetLastError() });
+        if (winapi.WriteFile(file, remaining.ptr, count, &written, null) == .FALSE) {
+            std.log.warn("dump {s} write failed: Win32 {d}", .{ name, winapi.GetLastError() });
             return;
         }
         if (written == 0) {

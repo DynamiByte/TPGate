@@ -1,19 +1,13 @@
 // console and standard handles
 
 const std = @import("std");
+const windows = std.os.windows;
+const HANDLE = windows.HANDLE;
+const DWORD = windows.DWORD;
+
 const build_options = @import("build_options");
 
-const DWORD = u32;
-const BOOL = i32;
-const HANDLE = ?*anyopaque;
-
-extern "kernel32" fn AllocConsole() callconv(.winapi) BOOL;
-extern "kernel32" fn GetConsoleWindow() callconv(.winapi) HANDLE;
-extern "kernel32" fn SetConsoleOutputCP(code_page: DWORD) callconv(.winapi) BOOL;
-extern "kernel32" fn WriteFile(handle: HANDLE, data: [*]const u8, length: DWORD, written: *DWORD, overlap: ?*anyopaque) callconv(.winapi) BOOL;
-extern "kernel32" fn CreateFileA(name: [*:0]const u8, access: DWORD, share: DWORD, security: ?*anyopaque, disposition: DWORD, attributes: DWORD, template: HANDLE) callconv(.winapi) HANDLE;
-extern "kernel32" fn GetLastError() callconv(.winapi) DWORD;
-extern "kernel32" fn Sleep(milliseconds: DWORD) callconv(.winapi) void;
+const winapi = @import("winapi.zig");
 
 fn stdoutSlot() *HANDLE {
     return @ptrCast(&std.os.windows.peb().ProcessParameters.hStdOutput);
@@ -27,12 +21,16 @@ var active = false;
 var log_handle: HANDLE = null;
 
 pub fn open() bool {
-    const created = GetConsoleWindow() == null;
-    if (created and AllocConsole() == 0) {
-        std.log.err("console creation failed: Win32 {d}", .{GetLastError()});
+    const created = winapi.GetConsoleWindow() == null;
+    if (created and winapi.AllocConsole() == .FALSE) {
+        std.log.err("console creation failed: Win32 {d}", .{winapi.GetLastError()});
         return false;
     }
-    if (SetConsoleOutputCP(65001) == 0) std.log.warn("console UTF-8 setup failed: Win32 {d}", .{GetLastError()});
+
+    if (winapi.SetConsoleOutputCP(65001) == .FALSE) {
+        std.log.warn("console UTF-8 setup failed: Win32 {d}", .{winapi.GetLastError()});
+    }
+
     @atomicStore(bool, &active, true, .release);
     return created;
 }
@@ -49,9 +47,9 @@ pub fn write(message: []const u8) void {
     while (remaining.len != 0) {
         const count: DWORD = @intCast(@min(remaining.len, std.math.maxInt(DWORD)));
         var written: DWORD = 0;
-        if (WriteFile(handle, remaining.ptr, count, &written, null) == 0) {
+        if (winapi.WriteFile(handle, remaining.ptr, count, &written, null) == 0) {
             @atomicStore(bool, &active, false, .release);
-            std.log.warn("console write failed: Win32 {d}", .{GetLastError()});
+            std.log.warn("console write failed: Win32 {d}", .{winapi.GetLastError()});
             return;
         }
         if (written == 0) {
@@ -67,11 +65,11 @@ pub fn waitAfterFailure() void {
     write("Closing in 10 seconds.");
     if (!@atomicLoad(bool, &active, .acquire)) return;
     for (0..9) |_| {
-        Sleep(1000);
+        winapi.Sleep(1000);
         write(".");
         if (!@atomicLoad(bool, &active, .acquire)) return;
     }
-    Sleep(1000);
+    winapi.Sleep(1000);
 }
 
 // reconstruction output
@@ -90,9 +88,9 @@ pub fn mute() ?MutedOutput {
     const file_share_read_write = 3;
     const open_existing = 3;
     const file_attribute_normal = 0x80;
-    const sink = CreateFileA("NUL", generic_write, file_share_read_write, null, open_existing, file_attribute_normal, null);
+    const sink = winapi.CreateFileA("NUL", generic_write, file_share_read_write, null, open_existing, file_attribute_normal, null);
     if (sink == null or @intFromPtr(sink.?) == std.math.maxInt(usize)) {
-        std.log.warn("output sink creation failed: Win32 {d}", .{GetLastError()});
+        std.log.warn("output sink creation failed: Win32 {d}", .{winapi.GetLastError()});
         return null;
     }
     const output = stdoutSlot().*;
