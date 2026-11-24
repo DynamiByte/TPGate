@@ -1,6 +1,7 @@
 // executable memory patches
 const std = @import("std");
 const windows = std.os.windows;
+const log = std.log.scoped(.tpgate);
 
 pub const ReplaceError = error{ProtectionFailed};
 pub const replacement_size: usize = 12;
@@ -24,14 +25,14 @@ fn write(address: usize, bytes: *const [replacement_size]u8) ReplaceError!void {
     var first: windows.PAGE = undefined;
     const status = protect(start, alignment, .{ .EXECUTE_READWRITE = true }, &first);
     if (status != .SUCCESS) {
-        std.log.err("entry protection failed: NTSTATUS 0x{x}", .{@backingInt(status)});
+        log.err("entry protection failed: NTSTATUS 0x{x}", .{@backingInt(status)});
         return error.ProtectionFailed;
     }
     var second: windows.PAGE = undefined;
     if (end > start + alignment) {
         const second_status = protect(start + alignment, alignment, .{ .EXECUTE_READWRITE = true }, &second);
         if (second_status != .SUCCESS) {
-            std.log.err("entry protection failed: NTSTATUS 0x{x}", .{@backingInt(second_status)});
+            log.err("entry protection failed: NTSTATUS 0x{x}", .{@backingInt(second_status)});
             restoreProtection(start, first);
             return error.ProtectionFailed;
         }
@@ -48,7 +49,7 @@ fn restoreProtection(address: usize, original: windows.PAGE) void {
     var ignored: windows.PAGE = undefined;
     const restore_status = protect(address, std.heap.page_size_min, original, &ignored);
     if (restore_status != .SUCCESS) {
-        std.log.warn("entry protection restore failed: NTSTATUS 0x{x}", .{@backingInt(restore_status)});
+        log.warn("entry protection restore failed: NTSTATUS 0x{x}", .{@backingInt(restore_status)});
     }
 }
 

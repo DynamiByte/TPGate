@@ -6,6 +6,7 @@ const windows = std.os.windows;
 const BOOL = windows.BOOL;
 const DWORD = windows.DWORD;
 const HANDLE = windows.HANDLE;
+const log = std.log.scoped(.tpgate);
 
 const hooks = @import("hooks.zig");
 const recipe = @import("recipe.zig");
@@ -338,17 +339,17 @@ fn decryptText(
     const text = base + code.rva;
     const bytes: [*]u8 = @ptrFromInt(text);
     if (mode == .tp6 and hasPlainPadding(base, code)) {
-        std.log.debug("code RVA 0x{x} already plain", .{code.rva});
+        log.debug("code RVA 0x{x} already plain", .{code.rva});
         if (comptime dump_contents)
             @import("dumps.zig").writeFile("decrypted_text.bin", bytes[0..code.virtual_size]);
         return;
     }
     const key = (try findTextKey(base, code)) orelse return error.TextKeyNotFound;
-    std.log.debug("decrypting code RVA 0x{x}, size 0x{x}", .{ code.rva, code.virtual_size });
+    log.debug("decrypting code RVA 0x{x}, size 0x{x}", .{ code.rva, code.virtual_size });
     const e_step = key.step *% 4096;
     var old_protect: DWORD = 0;
     if (winapi.VirtualProtect(@ptrFromInt(text), code.virtual_size, winapi.PAGE_EXECUTE_READWRITE, &old_protect) == .FALSE) {
-        std.log.err("text protection failed: Win32 {d}", .{winapi.GetLastError()});
+        log.err("text protection failed: Win32 {d}", .{winapi.GetLastError()});
         return error.TextProtectionFailed;
     }
 
@@ -395,7 +396,7 @@ fn decryptText(
 
     var ignored: DWORD = 0;
     if (winapi.VirtualProtect(@ptrFromInt(text), code.virtual_size, old_protect, &ignored) == .FALSE) {
-        std.log.warn("text protection restore failed: Win32 {d}", .{winapi.GetLastError()});
+        log.warn("text protection restore failed: Win32 {d}", .{winapi.GetLastError()});
     }
     if (dump_contents)
         @import("dumps.zig").writeFile("decrypted_text.bin", bytes[0..code.virtual_size]);
@@ -420,7 +421,7 @@ fn decompressSection(
     const allocator = std.heap.page_allocator;
     const limit = std.mem.alignForward(usize, virtual_size, file_alignment);
     const output = compression.decode(allocator, source, limit) catch |err| {
-        std.log.err("section 0x{x} decode failed: {s}", .{ rva, @errorName(err) });
+        log.err("section 0x{x} decode failed: {s}", .{ rva, @errorName(err) });
         return err;
     };
     defer allocator.free(output);
@@ -428,7 +429,7 @@ fn decompressSection(
     const restored_size = @max(output.len, virtual_size);
     var old_protect: DWORD = 0;
     if (winapi.VirtualProtect(@ptrFromInt(destination), restored_size, winapi.PAGE_EXECUTE_READWRITE, &old_protect) == .FALSE) {
-        std.log.err("section 0x{x} protection failed: Win32 {d}", .{ rva, winapi.GetLastError() });
+        log.err("section 0x{x} protection failed: Win32 {d}", .{ rva, winapi.GetLastError() });
         return error.SectionProtectionFailed;
     }
     const bytes = @as([*]u8, @ptrFromInt(destination))[0..restored_size];
@@ -436,7 +437,7 @@ fn decompressSection(
     @memset(bytes[output.len..], 0);
     var ignored: DWORD = 0;
     if (winapi.VirtualProtect(@ptrFromInt(destination), restored_size, old_protect, &ignored) == .FALSE) {
-        std.log.warn("section 0x{x} protection restore failed: Win32 {d}", .{ rva, winapi.GetLastError() });
+        log.warn("section 0x{x} protection restore failed: Win32 {d}", .{ rva, winapi.GetLastError() });
     }
 
     if (dump_contents) dumpSection(rva, output);
@@ -455,7 +456,7 @@ fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool) !void 
         const rva = section.virtual_address;
         const raw_size = section.size_of_raw_data;
         if (raw_size < compression.header_size or rd32(base + rva) != 0x575757f8) continue;
-        std.log.debug("decompressing {s} section RVA 0x{x}", .{ std.mem.sliceTo(section.name[0..], 0), rva });
+        log.debug("decompressing {s} section RVA 0x{x}", .{ std.mem.sliceTo(section.name[0..], 0), rva });
         try decompressSection(base, rva, raw_size, virtual_size, file_alignment, dump_contents);
     }
 
@@ -475,7 +476,7 @@ fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool) !void 
     for (sections[0..section_count]) |section| {
         if (section.size_of_raw_data != 0 or section.virtual_size == 0 or
             !std.mem.eql(u8, section.name[0..4], ".tp6")) continue;
-        std.log.debug("restoring embedded {s} section RVA 0x{x}", .{ std.mem.sliceTo(section.name[0..], 0), section.virtual_address });
+        log.debug("restoring embedded {s} section RVA 0x{x}", .{ std.mem.sliceTo(section.name[0..], 0), section.virtual_address });
         const padded_size = std.mem.alignForward(usize, section.virtual_size, file_alignment);
         var cursor: usize = 0;
         var restored = false;
@@ -490,20 +491,20 @@ fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool) !void 
             var old_protect: DWORD = 0;
             const destination: [*]u8 = @ptrFromInt(base + section.virtual_address);
             if (winapi.VirtualProtect(destination, output.len, winapi.PAGE_READWRITE, &old_protect) == .FALSE) {
-                std.log.err("TP6 section 0x{x} protection failed: Win32 {d}", .{ section.virtual_address, winapi.GetLastError() });
+                log.err("TP6 section 0x{x} protection failed: Win32 {d}", .{ section.virtual_address, winapi.GetLastError() });
                 return error.SectionProtectionFailed;
             }
             @memcpy(destination[0..output.len], output);
             var ignored: DWORD = 0;
             if (winapi.VirtualProtect(destination, output.len, old_protect, &ignored) == .FALSE) {
-                std.log.warn("TP6 section 0x{x} protection restore failed: Win32 {d}", .{ section.virtual_address, winapi.GetLastError() });
+                log.warn("TP6 section 0x{x} protection restore failed: Win32 {d}", .{ section.virtual_address, winapi.GetLastError() });
             }
             if (dump_contents) dumpSection(section.virtual_address, output);
             restored = true;
             break;
         }
         if (!restored) {
-            std.log.err("TP6 section 0x{x} payload not found", .{section.virtual_address});
+            log.err("TP6 section 0x{x} payload not found", .{section.virtual_address});
             return error.SectionPayloadNotFound;
         }
     }
@@ -889,13 +890,13 @@ fn writeImport(base: usize, target_rva: u32, address: usize) !void {
     const target = base + target_rva;
     var old_protect: DWORD = 0;
     if (winapi.VirtualProtect(@ptrFromInt(target), @sizeOf(usize), winapi.PAGE_READWRITE, &old_protect) == .FALSE) {
-        std.log.err("import slot 0x{x} protection failed: Win32 {d}", .{ target_rva, winapi.GetLastError() });
+        log.err("import slot 0x{x} protection failed: Win32 {d}", .{ target_rva, winapi.GetLastError() });
         return error.ImportProtectionFailed;
     }
     @as(*align(1) usize, @ptrFromInt(target)).* = address;
     var ignored: DWORD = 0;
     if (winapi.VirtualProtect(@ptrFromInt(target), @sizeOf(usize), old_protect, &ignored) == .FALSE) {
-        std.log.warn("import slot 0x{x} protection restore failed: Win32 {d}", .{ target_rva, winapi.GetLastError() });
+        log.warn("import slot 0x{x} protection restore failed: Win32 {d}", .{ target_rva, winapi.GetLastError() });
     }
 }
 
@@ -978,7 +979,7 @@ fn restoreImports(base: usize, mode: Mode, comptime dump: bool) !void {
     var decoded = switch (mode) {
         .std => blk: {
             const layout = findProtectedImports(base) orelse return error.ImportTableNotFound;
-            std.log.debug("import table RVA 0x{x}, {d} slots", .{ layout.section_rva, layout.pointer_slots + layout.ordinal_slots });
+            log.debug("import table RVA 0x{x}, {d} slots", .{ layout.section_rva, layout.pointer_slots + layout.ordinal_slots });
             break :blk recipe.decode(
                 allocator,
                 base,
@@ -989,20 +990,20 @@ fn restoreImports(base: usize, mode: Mode, comptime dump: bool) !void {
             );
         },
         .tp6 => blk: {
-            std.log.debug("decoding embedded import table", .{});
+            log.debug("decoding embedded import table", .{});
             break :blk recipe.decodeFromEmbeddedTable(allocator, base);
         },
     } catch |err| {
-        std.log.err("import recipe decode failed: {s}", .{@errorName(err)});
+        log.err("import recipe decode failed: {s}", .{@errorName(err)});
         return err;
     };
     defer decoded.deinit(allocator);
-    std.log.debug("restoring {d} imports across {d} modules", .{ decoded.records.len, decoded.module_runs });
+    log.debug("restoring {d} imports across {d} modules", .{ decoded.records.len, decoded.module_runs });
 
     var dump_records: ?[]@import("dumps.zig").Import = null;
     if (dump) {
         dump_records = allocator.alloc(@import("dumps.zig").Import, decoded.records.len) catch blk: {
-            std.log.warn("imports dump allocation failed", .{});
+            log.warn("imports dump allocation failed", .{});
             break :blk null;
         };
     }
@@ -1033,7 +1034,7 @@ fn restoreImports(base: usize, mode: Mode, comptime dump: bool) !void {
                 const encoded_length: u32 = @truncate(record.metadata >> 32);
                 const expected_length: usize = if (encoded_length >= 2) encoded_length - 2 else 0;
                 const module = findModule(record.module_hash, expected_length) orelse {
-                    std.log.err("import module hash 0x{x} not found for slot 0x{x}", .{ record.module_hash, record.slot_rva });
+                    log.err("import module hash 0x{x} not found for slot 0x{x}", .{ record.module_hash, record.slot_rva });
                     return error.ImportModuleNotFound;
                 };
                 cache[cache_count] = .{ .hash = record.module_hash, .module = module };
@@ -1045,17 +1046,17 @@ fn restoreImports(base: usize, mode: Mode, comptime dump: bool) !void {
         var address: *const anyopaque = undefined;
         if (record.ordinal != 0) {
             address = winapi.GetProcAddress(module, @ptrFromInt(@as(usize, record.ordinal))) orelse {
-                std.log.err("import ordinal {d} missing in module 0x{x} at slot 0x{x}", .{ record.ordinal, record.module_hash, record.slot_rva });
+                log.err("import ordinal {d} missing in module 0x{x} at slot 0x{x}", .{ record.ordinal, record.module_hash, record.slot_rva });
                 return error.ImportOrdinalNotFound;
             };
         } else {
             const named = resolveNamed(module, record.name_hash) orelse {
-                std.log.err("import name hash 0x{x} missing in module 0x{x} at slot 0x{x}", .{ record.name_hash, record.module_hash, record.slot_rva });
+                log.err("import name hash 0x{x} missing in module 0x{x} at slot 0x{x}", .{ record.name_hash, record.module_hash, record.slot_rva });
                 return error.ImportNameNotFound;
             };
             if (dump_records) |records| records[index].name = named.name;
             address = named.ptr orelse {
-                std.log.err("import {s} has no address at slot 0x{x}", .{ std.mem.span(named.name), record.slot_rva });
+                log.err("import {s} has no address at slot 0x{x}", .{ std.mem.span(named.name), record.slot_rva });
                 return error.ImportAddressNotFound;
             };
         }
@@ -1180,13 +1181,13 @@ pub fn disableTlsCallbacks() !void {
 
     var old_protect: DWORD = 0;
     if (winapi.VirtualProtect(@ptrFromInt(callbacks), @sizeOf(usize), winapi.PAGE_READWRITE, &old_protect) == .FALSE) {
-        std.log.err("TLS callback protection failed: Win32 {d}", .{winapi.GetLastError()});
+        log.err("TLS callback protection failed: Win32 {d}", .{winapi.GetLastError()});
         return error.TlsProtectionFailed;
     }
     @as(*align(1) usize, @ptrFromInt(callbacks)).* = 0;
     var ignored: DWORD = 0;
     if (winapi.VirtualProtect(@ptrFromInt(callbacks), @sizeOf(usize), old_protect, &ignored) == .FALSE) {
-        std.log.warn("TLS callback protection restore failed: Win32 {d}", .{winapi.GetLastError()});
+        log.warn("TLS callback protection restore failed: Win32 {d}", .{winapi.GetLastError()});
     }
 }
 
@@ -1208,7 +1209,7 @@ pub fn apply(
     });
 
     const code = findProtectedCode(base) orelse return error.ProtectedCodeNotFound;
-    std.log.debug("protected code RVA 0x{x}, size 0x{x}", .{ code.rva, code.virtual_size });
+    log.debug("protected code RVA 0x{x}, size 0x{x}", .{ code.rva, code.virtual_size });
     const original_entry = blk: {
         try decryptText(base, code, preserved_address, preserved_size, mode, options.dump.text);
         try restoreSections(base, mode, options.dump.sections);
@@ -1218,7 +1219,7 @@ pub fn apply(
             .tp6 => findTp6Entry(base, code),
         } orelse return error.OriginalEntryNotFound;
     };
-    std.log.debug("original entry RVA 0x{x}", .{original_entry});
+    log.debug("original entry RVA 0x{x}", .{original_entry});
     try hooks.patchLoaded();
     return base + original_entry;
 }
@@ -1229,9 +1230,9 @@ fn logSections(base: usize) void {
     if (rd32(pe) != 0x00004550) return;
     const count = rd16(pe + 6);
     const sections: [*]align(1) const coff.SectionHeader = @ptrFromInt(pe + 0x18 + rd16(pe + 0x14));
-    std.log.debug("executable sections: {d}", .{count});
+    log.debug("executable sections: {d}", .{count});
     for (sections[0..count], 0..) |section, index| {
-        std.log.debug("exe section {d} {s}: RVA 0x{x}, virtual 0x{x}, raw 0x{x}, flags 0x{x}", .{
+        log.debug("exe section {d} {s}: RVA 0x{x}, virtual 0x{x}, raw 0x{x}, flags 0x{x}", .{
             index,
             std.mem.sliceTo(section.name[0..], 0),
             section.virtual_address,

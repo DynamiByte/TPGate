@@ -1,5 +1,6 @@
 // reconstruction dump files
 const std = @import("std");
+const log = std.log.scoped(.tpgate);
 const winapi = @import("winapi.zig");
 
 const HANDLE = ?*anyopaque;
@@ -23,11 +24,11 @@ pub fn writeFile(name: [:0]const u8, data: []const u8) void {
         winapi.FILE_ATTRIBUTE_NORMAL,
         null,
     ) orelse {
-        std.log.warn("dump {s} creation failed: Win32 {d}", .{ name, winapi.GetLastError() });
+        log.warn("dump {s} creation failed: Win32 {d}", .{ name, winapi.GetLastError() });
         return;
     };
     if (@intFromPtr(file) == std.math.maxInt(usize)) {
-        std.log.warn("dump {s} creation failed: Win32 {d}", .{ name, winapi.GetLastError() });
+        log.warn("dump {s} creation failed: Win32 {d}", .{ name, winapi.GetLastError() });
         return;
     }
     defer _ = std.os.windows.ntdll.NtClose(file);
@@ -37,11 +38,11 @@ pub fn writeFile(name: [:0]const u8, data: []const u8) void {
         var written: u32 = 0;
         const count: u32 = @intCast(@min(remaining.len, std.math.maxInt(u32)));
         if (winapi.WriteFile(file, remaining.ptr, count, &written, null) == .FALSE) {
-            std.log.warn("dump {s} write failed: Win32 {d}", .{ name, winapi.GetLastError() });
+            log.warn("dump {s} write failed: Win32 {d}", .{ name, winapi.GetLastError() });
             return;
         }
         if (written == 0) {
-            std.log.warn("dump {s} write stopped", .{name});
+            log.warn("dump {s} write stopped", .{name});
             return;
         }
         remaining = remaining[written..];
@@ -52,7 +53,7 @@ pub fn writeImports(records: []const Import) void {
     var output: std.Io.Writer.Allocating = .init(std.heap.page_allocator);
     defer output.deinit();
     serializeImports(&output.writer, records) catch |err| {
-        std.log.warn("dump imports.json serialization failed: {s}", .{@errorName(err)});
+        log.warn("dump imports.json serialization failed: {s}", .{@errorName(err)});
         return;
     };
     writeFile("imports.json", output.written());

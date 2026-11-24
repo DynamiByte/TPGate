@@ -4,6 +4,7 @@ const std = @import("std");
 const windows = std.os.windows;
 const HANDLE = windows.HANDLE;
 const DWORD = windows.DWORD;
+const log = std.log.scoped(.tpgate);
 
 const build_options = @import("build_options");
 
@@ -23,12 +24,12 @@ var log_handle: HANDLE = null;
 pub fn open() bool {
     const created = winapi.GetConsoleWindow() == null;
     if (created and winapi.AllocConsole() == .FALSE) {
-        std.log.err("console creation failed: Win32 {d}", .{winapi.GetLastError()});
+        log.err("console creation failed: Win32 {d}", .{winapi.GetLastError()});
         return false;
     }
 
     if (winapi.SetConsoleOutputCP(65001) == .FALSE) {
-        std.log.warn("console UTF-8 setup failed: Win32 {d}", .{winapi.GetLastError()});
+        log.warn("console UTF-8 setup failed: Win32 {d}", .{winapi.GetLastError()});
     }
 
     @atomicStore(bool, &active, true, .release);
@@ -40,7 +41,7 @@ pub fn write(message: []const u8) void {
     const handle = stderrSlot().*;
     if (handle == null or @intFromPtr(handle.?) == std.math.maxInt(usize)) {
         @atomicStore(bool, &active, false, .release);
-        std.log.warn("console output handle unavailable", .{});
+        log.warn("console output handle unavailable", .{});
         return;
     }
     var remaining = message;
@@ -49,12 +50,12 @@ pub fn write(message: []const u8) void {
         var written: DWORD = 0;
         if (winapi.WriteFile(handle, remaining.ptr, count, &written, null) == 0) {
             @atomicStore(bool, &active, false, .release);
-            std.log.warn("console write failed: Win32 {d}", .{winapi.GetLastError()});
+            log.warn("console write failed: Win32 {d}", .{winapi.GetLastError()});
             return;
         }
         if (written == 0) {
             @atomicStore(bool, &active, false, .release);
-            std.log.warn("console write stopped", .{});
+            log.warn("console write stopped", .{});
             return;
         }
         remaining = remaining[written..];
@@ -90,7 +91,7 @@ pub fn mute() ?MutedOutput {
     const file_attribute_normal = 0x80;
     const sink = winapi.CreateFileA("NUL", generic_write, file_share_read_write, null, open_existing, file_attribute_normal, null);
     if (sink == null or @intFromPtr(sink.?) == std.math.maxInt(usize)) {
-        std.log.warn("output sink creation failed: Win32 {d}", .{winapi.GetLastError()});
+        log.warn("output sink creation failed: Win32 {d}", .{winapi.GetLastError()});
         return null;
     }
     const output = stdoutSlot().*;

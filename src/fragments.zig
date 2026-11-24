@@ -1,6 +1,8 @@
 // native fragment restoration
 const std = @import("std");
 const coff = std.coff;
+const log = std.log.scoped(.tpgate);
+
 const compression = @import("compression.zig");
 const interceptor = @import("interceptor.zig");
 
@@ -74,7 +76,7 @@ fn findRun(data: []const u8, layout: Layout) ?Run {
 
 fn restoreRun(data: []const u8, run: Run, layout: Layout) !void {
     const allocation = winapi.VirtualAlloc(null, run.code_size, 0x3000, 0x04) orelse {
-        std.log.err("native fragment allocation failed: Win32 {d}", .{winapi.GetLastError()});
+        log.err("native fragment allocation failed: Win32 {d}", .{winapi.GetLastError()});
         return error.FragmentAllocationFailed;
     };
     var installed = false;
@@ -96,12 +98,12 @@ fn restoreRun(data: []const u8, run: Run, layout: Layout) !void {
     }
     var old: u32 = 0;
     if (winapi.VirtualProtect(allocation, run.code_size, 0x20, &old) == .FALSE) {
-        std.log.err("native fragment code protection failed: Win32 {d}", .{winapi.GetLastError()});
+        log.err("native fragment code protection failed: Win32 {d}", .{winapi.GetLastError()});
         return error.FragmentCodeProtectionFailed;
     }
     const tail = @as([*]u8, @ptrFromInt(layout.base + layout.tail))[0 .. layout.end - layout.tail];
     if (winapi.VirtualProtect(tail.ptr, tail.len, 0x40, &old) == .FALSE) {
-        std.log.err("native fragment tail protection failed: Win32 {d}", .{winapi.GetLastError()});
+        log.err("native fragment tail protection failed: Win32 {d}", .{winapi.GetLastError()});
         return error.FragmentTailProtectionFailed;
     }
     offset = run.start;
@@ -118,16 +120,16 @@ fn restoreRun(data: []const u8, run: Run, layout: Layout) !void {
     installed = true;
     var ignored: u32 = 0;
     if (winapi.VirtualProtect(tail.ptr, tail.len, old, &ignored) == .FALSE) {
-        std.log.warn("native fragment tail protection restore failed: Win32 {d}", .{winapi.GetLastError()});
+        log.warn("native fragment tail protection restore failed: Win32 {d}", .{winapi.GetLastError()});
     }
     const process: *anyopaque = @ptrFromInt(std.math.maxInt(usize));
     if (winapi.FlushInstructionCache(process, allocation, run.code_size) == 0) {
-        std.log.warn("native fragment code cache flush failed: Win32 {d}", .{winapi.GetLastError()});
+        log.warn("native fragment code cache flush failed: Win32 {d}", .{winapi.GetLastError()});
     }
     if (winapi.FlushInstructionCache(process, tail.ptr, tail.len) == 0) {
-        std.log.warn("native fragment tail cache flush failed: Win32 {d}", .{winapi.GetLastError()});
+        log.warn("native fragment tail cache flush failed: Win32 {d}", .{winapi.GetLastError()});
     }
-    std.log.debug("restored native fragments in module 0x{x}, {d} bytes", .{ layout.base, run.code_size });
+    log.debug("restored native fragments in module 0x{x}, {d} bytes", .{ layout.base, run.code_size });
 }
 
 fn restorePayload(layout: Layout, base: usize) !void {
@@ -155,7 +157,7 @@ fn restorePayload(layout: Layout, base: usize) !void {
             if (findRun(data, layout)) |run| return restoreRun(data, run, layout);
         }
     }
-    std.log.debug("no native fragment payload for module 0x{x}", .{layout.base});
+    log.debug("no native fragment payload for module 0x{x}", .{layout.base});
 }
 
 pub fn restore(module: ?*anyopaque, main_base: usize) !void {
@@ -171,7 +173,7 @@ pub fn restore(module: ?*anyopaque, main_base: usize) !void {
         };
         const tail = @as([*]const u8, @ptrFromInt(base + layout.tail))[0 .. layout.end - layout.tail];
         if (std.mem.indexOf(u8, tail, "\xff\x25") != null) continue;
-        std.log.debug("module 0x{x} .tvm0 RVA 0x{x}, missing 0x{x} bytes", .{ base, section.virtual_address, tail.len });
+        log.debug("module 0x{x} .tvm0 RVA 0x{x}, missing 0x{x} bytes", .{ base, section.virtual_address, tail.len });
         try restorePayload(layout, main_base);
     }
 }

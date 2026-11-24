@@ -1,5 +1,6 @@
 // tpshell entry bootstrap
 const std = @import("std");
+const log = std.log.scoped(.tpgate);
 const windows = std.os.windows;
 
 const build_options = @import("build_options");
@@ -70,10 +71,10 @@ const LogWriter = struct {
 };
 
 fn logFn(comptime level: std.log.Level, comptime _: @EnumLiteral(), comptime format: []const u8, args: anytype) void {
-    var log: LogWriter = .{};
-    log.init();
-    log.writer.print("TPGate " ++ level.asText() ++ ": " ++ format, args) catch {};
-    log.finish();
+    var lw: LogWriter = .{};
+    lw.init();
+    lw.writer.print("TPGate " ++ level.asText() ++ ": " ++ format, args) catch {};
+    lw.finish();
 }
 
 var protected_entry: usize = 0;
@@ -81,7 +82,7 @@ var self_module: windows.HINSTANCE = undefined;
 
 fn entryBootstrap() callconv(.winapi) windows.DWORD {
     const created_console = if (comptime build_options.console) @import("console.zig").open() else false;
-    std.log.info("entry bootstrap", .{});
+    log.info("entry bootstrap", .{});
     const target = restore.apply(@ptrCast(self_module), protected_entry, interceptor.replacement_size, .std, .{
         .dump = .{
             .text = build_options.dump_text,
@@ -90,7 +91,7 @@ fn entryBootstrap() callconv(.winapi) windows.DWORD {
         },
         .blocked_libraries = build_options.blocked,
     }) catch |err| {
-        std.log.err("pre-entry setup failed: {s}", .{@errorName(err)});
+        log.err("pre-entry setup failed: {s}", .{@errorName(err)});
         if (comptime build_options.console) {
             if (created_console) @import("console.zig").waitAfterFailure();
         }
@@ -101,14 +102,14 @@ fn entryBootstrap() callconv(.winapi) windows.DWORD {
         error.AlreadyReported => return 1,
     };
 
-    std.log.info("reconstruction complete", .{});
+    log.info("reconstruction complete", .{});
     const entry: *const fn () callconv(.winapi) windows.DWORD = @ptrFromInt(target);
     return entry();
 }
 
 fn tp6Bootstrap(_: usize, _: usize) callconv(.winapi) windows.DWORD {
     const created_console = if (comptime build_options.console) @import("console.zig").open() else false;
-    std.log.info("TP6 entry bootstrap", .{});
+    log.info("TP6 entry bootstrap", .{});
     const target = restore.apply(@ptrCast(self_module), protected_entry, interceptor.replacement_size, .tp6, .{
         .dump = .{
             .text = build_options.dump_text,
@@ -117,7 +118,7 @@ fn tp6Bootstrap(_: usize, _: usize) callconv(.winapi) windows.DWORD {
         },
         .blocked_libraries = build_options.blocked,
     }) catch |err| {
-        std.log.err("TP6 pre-entry setup failed: {s}", .{@errorName(err)});
+        log.err("TP6 pre-entry setup failed: {s}", .{@errorName(err)});
         if (comptime build_options.console) {
             if (created_console) @import("console.zig").waitAfterFailure();
         }
@@ -128,36 +129,36 @@ fn tp6Bootstrap(_: usize, _: usize) callconv(.winapi) windows.DWORD {
         error.AlreadyReported => return 1,
     };
 
-    std.log.info("TP6 reconstruction complete", .{});
+    log.info("TP6 reconstruction complete", .{});
     const entry: *const fn (usize, usize) callconv(.winapi) windows.DWORD = @ptrFromInt(target);
     return @call(.always_tail, entry, .{ 0, 0 });
 }
 
 pub export fn TpShellEntry() callconv(.winapi) windows.BOOL {
-    std.log.info("ordinal 1 called", .{});
+    log.info("ordinal 1 called", .{});
     return .TRUE;
 }
 
 pub export fn DllMain(module: windows.HINSTANCE, reason: windows.DWORD, _: windows.LPVOID) callconv(.winapi) windows.BOOL {
     if (reason == 1) {
         self_module = module;
-        std.log.info("process attach", .{});
+        log.info("process attach", .{});
         restore.disableTlsCallbacks() catch |err| {
-            std.log.err("TLS setup failed: {s}", .{@errorName(err)});
+            log.err("TLS setup failed: {s}", .{@errorName(err)});
             return .FALSE;
         };
         protected_entry = restore.protectedEntry() catch |err| {
-            std.log.err("protected entry lookup failed: {s}", .{@errorName(err)});
+            log.err("protected entry lookup failed: {s}", .{@errorName(err)});
             return .FALSE;
         };
         if (restore.protectionMode() == .tp6) {
             interceptor.replace(protected_entry, tp6Bootstrap) catch |err| {
-                std.log.err("TP6 entry patch failed: {s}", .{@errorName(err)});
+                log.err("TP6 entry patch failed: {s}", .{@errorName(err)});
                 return .FALSE;
             };
         } else {
             interceptor.replace(protected_entry, entryBootstrap) catch |err| {
-                std.log.err("entry patch failed: {s}", .{@errorName(err)});
+                log.err("entry patch failed: {s}", .{@errorName(err)});
                 return .FALSE;
             };
         }
@@ -168,7 +169,7 @@ pub export fn DllMain(module: windows.HINSTANCE, reason: windows.DWORD, _: windo
 fn loadShims() error{AlreadyReported}!void {
     for (build_options.shims) |path| {
         if (winapi.LoadLibraryA(path) == null) {
-            std.log.err("DLL {s} load failed: Win32 {d}", .{ path, winapi.GetLastError() });
+            log.err("DLL {s} load failed: Win32 {d}", .{ path, winapi.GetLastError() });
             return error.AlreadyReported;
         }
     }

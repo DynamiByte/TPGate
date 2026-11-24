@@ -3,6 +3,7 @@ const std = @import("std");
 const windows = std.os.windows;
 const HANDLE = windows.HANDLE;
 const DWORD = windows.DWORD;
+const log = std.log.scoped(.tpgate);
 
 const winapi = @import("winapi.zig");
 const HMODULE = winapi.HMODULE;
@@ -14,7 +15,7 @@ fn patchDependencies(module_maybe: ?HMODULE) ?HMODULE {
 
     if (module == self or isSystemLoader(module)) return module;
     patchLoaded() catch |err| {
-        std.log.err("loaded module patch failed: {s}", .{@errorName(err)});
+        log.err("loaded module patch failed: {s}", .{@errorName(err)});
         _ = winapi.FreeLibrary(module);
         return null;
     };
@@ -29,7 +30,7 @@ pub fn patchLoaded() !void {
     while (true) {
         var needed: DWORD = 0;
         if (winapi.K32EnumProcessModules(@ptrFromInt(std.math.maxInt(usize)), modules.ptr, @intCast(modules.len * @sizeOf(HMODULE)), &needed) == .FALSE) {
-            std.log.err("module enumeration failed: Win32 {d}", .{winapi.GetLastError()});
+            log.err("module enumeration failed: Win32 {d}", .{winapi.GetLastError()});
             return error.ModuleEnumerationFailed;
         }
         if (needed <= modules.len * @sizeOf(HMODULE)) {
@@ -73,7 +74,7 @@ pub fn initialize(options: Options) void {
                         if (winapi.GetProcAddress(handle, name)) |address| @intFromPtr(address) else 0;
                 }
             } else {
-                std.log.err("loader module {s} not present", .{library});
+                log.err("loader module {s} not present", .{library});
 
                 if (library_index < original_addresses.len) {
                     inline for (0..load_names.len) |index| {
@@ -120,13 +121,13 @@ fn patch(module_maybe: ?HMODULE) !void {
                 if (replacement != slot.*) {
                     var old: DWORD = 0;
                     if (winapi.VirtualProtect(slot, @sizeOf(usize), 0x04, &old) == .FALSE) {
-                        std.log.err("hook slot 0x{x} protection failed: Win32 {d}", .{ @intFromPtr(slot), winapi.GetLastError() });
+                        log.err("hook slot 0x{x} protection failed: Win32 {d}", .{ @intFromPtr(slot), winapi.GetLastError() });
                         return error.HookProtectionFailed;
                     }
                     slot.* = replacement;
                     var ignored: DWORD = 0;
                     if (winapi.VirtualProtect(slot, @sizeOf(usize), old, &ignored) == .FALSE) {
-                        std.log.warn("hook slot 0x{x} protection restore failed: Win32 {d}", .{ @intFromPtr(slot), winapi.GetLastError() });
+                        log.warn("hook slot 0x{x} protection restore failed: Win32 {d}", .{ @intFromPtr(slot), winapi.GetLastError() });
                     }
                 }
                 slot = @ptrFromInt(@intFromPtr(slot) + @sizeOf(usize));
@@ -134,7 +135,7 @@ fn patch(module_maybe: ?HMODULE) !void {
         }
     }
     fragments.restore(module, main_base) catch |err| {
-        std.log.err("native fragment restore failed in module 0x{x}: {s}", .{ base, @errorName(err) });
+        log.err("native fragment restore failed in module 0x{x}: {s}", .{ base, @errorName(err) });
         return err;
     };
 }
