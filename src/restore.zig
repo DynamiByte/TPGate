@@ -1159,7 +1159,9 @@ test "tp6 entry is uncovered trampoline" {
     try std.testing.expectEqual(@as(?u32, 0x501), findTp6Entry(base, code));
 }
 
-pub fn protectedEntry() !usize {
+pub const MainModuleError = error{InvalidMainModule};
+
+pub fn protectedEntry() MainModuleError!usize {
     const base = @intFromPtr(winapi.GetModuleHandleW(null));
     if (base == 0 or rd16(base) != 0x5A4D) return error.InvalidMainModule;
     const pe = base + rd32(base + 0x3C);
@@ -1167,6 +1169,8 @@ pub fn protectedEntry() !usize {
     const entry_rva = rd32(pe + 0x28);
     return base + entry_rva;
 }
+
+pub const DisableTlsCallbacksError = error{TlsProtectionFailed} || MainModuleError;
 
 pub fn disableTlsCallbacks() !void {
     const base = @intFromPtr(winapi.GetModuleHandleW(null));

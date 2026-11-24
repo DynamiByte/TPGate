@@ -8,10 +8,28 @@ const interceptor = @import("interceptor.zig");
 const restore = @import("restore.zig");
 const winapi = @import("winapi.zig");
 
+const tpgate = @import("tpgate.zig");
+
 pub const std_options: std.Options = .{
     .logFn = logFn,
     .log_level = if (build_options.debug) .debug else .info,
 };
+
+const shell = tpgate.Shell(.{
+    .tp_shell_dummy_export_name = "TpShellEntry", // see `tpgate.def`
+    .mode = .detect, // universal dll
+    .before_restore_begin = beforeRestoreBegin,
+    .on_restore_failed = onFailure,
+    .on_restore_complete = onCompletion,
+    .restore = .{
+        .dump = .{
+            .text = build_options.dump_text,
+            .imports = build_options.dump_imports,
+            .sections = build_options.dump_sections,
+        },
+        .blocked_libraries = build_options.blocked,
+    },
+});
 
 const LogWriter = struct {
     buffer: [512]u8 = undefined,
@@ -77,93 +95,34 @@ fn logFn(comptime level: std.log.Level, comptime _: @EnumLiteral(), comptime for
     lw.finish();
 }
 
-var protected_entry: usize = 0;
-var self_module: windows.HINSTANCE = undefined;
-
-fn entryBootstrap() callconv(.winapi) windows.DWORD {
-    const created_console = if (comptime build_options.console) @import("console.zig").open() else false;
-    log.info("entry bootstrap", .{});
-    const target = restore.apply(@ptrCast(self_module), protected_entry, interceptor.replacement_size, .std, .{
-        .dump = .{
-            .text = build_options.dump_text,
-            .imports = build_options.dump_imports,
-            .sections = build_options.dump_sections,
-        },
-        .blocked_libraries = build_options.blocked,
-    }) catch |err| {
-        log.err("pre-entry setup failed: {s}", .{@errorName(err)});
-        if (comptime build_options.console) {
-            if (created_console) @import("console.zig").waitAfterFailure();
-        }
-        return 1;
-    };
-
-    loadShims() catch |err| switch (err) {
-        error.AlreadyReported => return 1,
-    };
-
-    log.info("reconstruction complete", .{});
-    const entry: *const fn () callconv(.winapi) windows.DWORD = @ptrFromInt(target);
-    return entry();
-}
-
-fn tp6Bootstrap(_: usize, _: usize) callconv(.winapi) windows.DWORD {
-    const created_console = if (comptime build_options.console) @import("console.zig").open() else false;
-    log.info("TP6 entry bootstrap", .{});
-    const target = restore.apply(@ptrCast(self_module), protected_entry, interceptor.replacement_size, .tp6, .{
-        .dump = .{
-            .text = build_options.dump_text,
-            .imports = build_options.dump_imports,
-            .sections = build_options.dump_sections,
-        },
-        .blocked_libraries = build_options.blocked,
-    }) catch |err| {
-        log.err("TP6 pre-entry setup failed: {s}", .{@errorName(err)});
-        if (comptime build_options.console) {
-            if (created_console) @import("console.zig").waitAfterFailure();
-        }
-        return 1;
-    };
-
-    loadShims() catch |err| switch (err) {
-        error.AlreadyReported => return 1,
-    };
-
-    log.info("TP6 reconstruction complete", .{});
-    const entry: *const fn (usize, usize) callconv(.winapi) windows.DWORD = @ptrFromInt(target);
-    return @call(.always_tail, entry, .{ 0, 0 });
-}
-
-pub export fn TpShellEntry() callconv(.winapi) windows.BOOL {
-    log.info("ordinal 1 called", .{});
-    return .TRUE;
-}
-
 pub export fn DllMain(module: windows.HINSTANCE, reason: windows.DWORD, _: windows.LPVOID) callconv(.winapi) windows.BOOL {
     if (reason == 1) {
-        self_module = module;
         log.info("process attach", .{});
-        restore.disableTlsCallbacks() catch |err| {
-            log.err("TLS setup failed: {s}", .{@errorName(err)});
+
+        shell.init(.{ .self_module = module }) catch |err| {
+            log.err("shell initialization failed: {t}", .{err});
             return .FALSE;
         };
-        protected_entry = restore.protectedEntry() catch |err| {
-            log.err("protected entry lookup failed: {s}", .{@errorName(err)});
-            return .FALSE;
-        };
-        if (restore.protectionMode() == .tp6) {
-            interceptor.replace(protected_entry, tp6Bootstrap) catch |err| {
-                log.err("TP6 entry patch failed: {s}", .{@errorName(err)});
-                return .FALSE;
-            };
-        } else {
-            interceptor.replace(protected_entry, entryBootstrap) catch |err| {
-                log.err("entry patch failed: {s}", .{@errorName(err)});
-                return .FALSE;
-            };
-        }
     }
     return .TRUE;
+}
+
+var console_exists: bool = false;
+
+fn beforeRestoreBegin() void {
+    console_exists = if (build_options.console) @import("console.zig").open() else false;
+    log.info("entry bootstrap", .{});
+}
+
+fn onFailure(err: tpgate.RestoreError) void {
+    log.err("pre-entry setup failed: {s}", .{@errorName(err)});
+    if (build_options.console and console_exists) {
+        @import("console.zig").waitAfterFailure();
+    }
+}
+
+fn onCompletion() void {
+    log.info("reconstruction complete", .{});
 }
 
 fn loadShims() error{AlreadyReported}!void {

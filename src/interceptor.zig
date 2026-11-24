@@ -6,12 +6,11 @@ const log = std.log.scoped(.tpgate);
 pub const ReplaceError = error{ProtectionFailed};
 pub const replacement_size: usize = 12;
 
-pub fn replace(address: usize, comptime replacement: anytype) ReplaceError!void {
-    const replacement_address = &replacement;
+pub fn replace(address: usize, replacement: *const anyopaque) ReplaceError!void {
     var bytes: [replacement_size]u8 = undefined;
     bytes[0] = 0x48;
     bytes[1] = 0xB8;
-    std.mem.writeInt(u64, bytes[2..10], @intFromPtr(replacement_address), .little);
+    std.mem.writeInt(u64, bytes[2..10], @intFromPtr(replacement), .little);
     bytes[10] = 0xFF;
     bytes[11] = 0xE0;
     return write(address, &bytes);
