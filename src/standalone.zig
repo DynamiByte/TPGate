@@ -124,7 +124,13 @@ fn onFailure(err: tpgate.RestoreError) void {
 
 fn onCompletion() bool {
     loadShims() catch |err| switch (err) {
-        error.AlreadyReported => return false,
+        error.AlreadyReported => {
+            if (build_options.console and console_exists) {
+                console.waitAfterFailure();
+            }
+
+            return false;
+        },
     };
 
     log.info("reconstruction complete", .{});
