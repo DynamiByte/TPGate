@@ -1208,8 +1208,6 @@ pub fn apply(self_module: HMODULE, preserved_address: usize, preserved_size: usi
     const code = findProtectedCode(base) orelse return error.ProtectedCodeNotFound;
     std.log.debug("protected code RVA 0x{x}, size 0x{x}", .{ code.rva, code.virtual_size });
     const original_entry = blk: {
-        const muted = if (comptime build_options.mute_output) @import("console.zig").mute() else null;
-        defer if (muted) |output| output.restore();
         try decryptText(base, code, preserved_address, preserved_size, mode);
         try restoreSections(base, mode);
         try restoreImports(base, mode);

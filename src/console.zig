@@ -33,14 +33,13 @@ pub fn open() bool {
         return false;
     }
     if (SetConsoleOutputCP(65001) == 0) std.log.warn("console UTF-8 setup failed: Win32 {d}", .{GetLastError()});
-    if (comptime build_options.mute_output) log_handle = stderrSlot().*;
     @atomicStore(bool, &active, true, .release);
     return created;
 }
 
 pub fn write(message: []const u8) void {
     if (!@atomicLoad(bool, &active, .acquire) or message.len == 0) return;
-    const handle = if (comptime build_options.mute_output) log_handle else stderrSlot().*;
+    const handle = stderrSlot().*;
     if (handle == null or @intFromPtr(handle.?) == std.math.maxInt(usize)) {
         @atomicStore(bool, &active, false, .release);
         std.log.warn("console output handle unavailable", .{});
