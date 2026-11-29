@@ -52,7 +52,7 @@ var blocked_libraries: []const []const u8 = undefined; // Populated by `initiali
 var patch_lock = windows.SRWLOCK_INIT;
 const load_names = .{ "LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "GetProcAddress", "FreeLibrary" };
 var original_addresses: [2][load_names.len]usize = undefined;
-var loader_modules: [3]HMODULE = undefined;
+var loader_modules: [3]?HMODULE = undefined;
 
 pub const Options = struct {
     self: HMODULE,
@@ -65,25 +65,24 @@ pub fn initialize(options: Options) void {
     main_base = options.base;
     blocked_libraries = options.blocked_libraries;
 
-    // TODO: this amount of indentation is nearly unreadable.
+    loader_modules = @splat(null);
+    original_addresses = @splat(@splat(0));
     inline for (.{ "kernel32.dll", "kernelbase.dll", "ntdll.dll" }, 0..) |library, library_index| {
-        if (winapi.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral(library))) |handle| {
-            loader_modules[library_index] = handle;
-            if (library_index < original_addresses.len) {
-                inline for (load_names, 0..) |name, index| {
-                    original_addresses[library_index][index] =
-                        if (winapi.GetProcAddress(handle, name)) |address| @intFromPtr(address) else 0;
-                }
-            }
-        } else {
-            log.err("loader module {s} not present", .{library});
+        initializeLoader(library, library_index);
+    }
+}
 
-            if (library_index < original_addresses.len) {
-                inline for (0..load_names.len) |index| {
-                    original_addresses[library_index][index] = 0;
-                }
-            }
-        }
+fn initializeLoader(comptime library: []const u8, comptime library_index: usize) void {
+    const handle = winapi.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral(library)) orelse {
+        log.err("loader module {s} not present", .{library});
+        return;
+    };
+    loader_modules[library_index] = handle;
+    if (library_index >= original_addresses.len) return;
+
+    inline for (load_names, 0..) |name, index| {
+        original_addresses[library_index][index] =
+            if (winapi.GetProcAddress(handle, name)) |address| @intFromPtr(address) else 0;
     }
 }
 
@@ -99,7 +98,7 @@ pub fn redirect(address: usize) usize {
 }
 
 fn isSystemLoader(module: HMODULE) bool {
-    return std.mem.indexOfScalar(HMODULE, &loader_modules, module) != null;
+    return std.mem.indexOfScalar(?HMODULE, &loader_modules, module) != null;
 }
 
 // resolved import slots
