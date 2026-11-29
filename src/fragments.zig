@@ -122,7 +122,7 @@ fn restoreRun(data: []const u8, run: Run, layout: Layout) !void {
     if (winapi.VirtualProtect(tail.ptr, tail.len, old, &ignored) == .FALSE) {
         log.warn("native fragment tail protection restore failed: Win32 {d}", .{winapi.GetLastError()});
     }
-    const process: *anyopaque = @ptrFromInt(std.math.maxInt(usize));
+    const process = std.os.windows.GetCurrentProcess();
     if (winapi.FlushInstructionCache(process, allocation, run.code_size) == 0) {
         log.warn("native fragment code cache flush failed: Win32 {d}", .{winapi.GetLastError()});
     }

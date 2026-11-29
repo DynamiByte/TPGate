@@ -55,6 +55,5 @@ fn restoreProtection(address: usize, original: windows.PAGE) void {
 fn protect(address: usize, length: usize, protection: windows.PAGE, old: *windows.PAGE) windows.NTSTATUS {
     var base: ?*anyopaque = @ptrFromInt(address);
     var size = length;
-    const process: windows.HANDLE = @ptrFromInt(std.math.maxInt(usize));
-    return windows.ntdll.NtProtectVirtualMemory(process, &base, &size, protection, old);
+    return windows.ntdll.NtProtectVirtualMemory(windows.GetCurrentProcess(), &base, &size, protection, old);
 }

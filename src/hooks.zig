@@ -29,7 +29,7 @@ pub fn patchLoaded() !void {
     var modules: []HMODULE = &stack;
     while (true) {
         var needed: DWORD = 0;
-        if (winapi.K32EnumProcessModules(@ptrFromInt(std.math.maxInt(usize)), modules.ptr, @intCast(modules.len * @sizeOf(HMODULE)), &needed) == .FALSE) {
+        if (winapi.K32EnumProcessModules(windows.GetCurrentProcess(), modules.ptr, @intCast(modules.len * @sizeOf(HMODULE)), &needed) == .FALSE) {
             log.err("module enumeration failed: Win32 {d}", .{winapi.GetLastError()});
             return error.ModuleEnumerationFailed;
         }
