@@ -184,12 +184,12 @@ pub fn loadLibraryW(name: [*:0]const u16) callconv(.winapi) ?HMODULE {
     return patchDependencies(winapi.LoadLibraryW(name));
 }
 
-pub fn loadLibraryExA(name: [*:0]const u8, file: HANDLE, flags: DWORD) callconv(.winapi) ?HMODULE {
+pub fn loadLibraryExA(name: [*:0]const u8, file: ?HANDLE, flags: DWORD) callconv(.winapi) ?HMODULE {
     if (blocked_libraries.len != 0 and isBlockedAscii(std.mem.span(name), blocked_libraries)) return self;
     return patchDependencies(winapi.LoadLibraryExA(name, file, flags));
 }
 
-pub fn loadLibraryExW(name: [*:0]const u16, file: HANDLE, flags: DWORD) callconv(.winapi) ?HMODULE {
+pub fn loadLibraryExW(name: [*:0]const u16, file: ?HANDLE, flags: DWORD) callconv(.winapi) ?HMODULE {
     if (blocked_libraries.len != 0 and isBlockedWide(std.mem.span(name), blocked_libraries)) return self;
     return patchDependencies(winapi.LoadLibraryExW(name, file, flags));
 }

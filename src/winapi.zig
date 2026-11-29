@@ -7,7 +7,7 @@ pub const HMODULE = w.HANDLE;
 
 pub extern "kernel32" fn LoadLibraryA(name: [*:0]const u8) callconv(.winapi) ?HMODULE;
 pub extern "kernel32" fn LoadLibraryW(name: [*:0]const u16) callconv(.winapi) ?HMODULE;
-pub extern "kernel32" fn LoadLibraryExA(name: [*:0]const u8, file: w.HANDLE, flags: w.DWORD) callconv(.winapi) ?HMODULE;
+pub extern "kernel32" fn LoadLibraryExA(name: [*:0]const u8, file: ?w.HANDLE, flags: w.DWORD) callconv(.winapi) ?HMODULE;
 pub extern "kernel32" fn LoadLibraryExW(name: [*:0]const u16, file: ?w.HANDLE, flags: w.DWORD) callconv(.winapi) ?HMODULE;
 pub extern "kernel32" fn GetProcAddress(module: HMODULE, name: [*:0]const u8) callconv(.winapi) ?*anyopaque;
 pub extern "kernel32" fn FreeLibrary(module: HMODULE) callconv(.winapi) w.BOOL;
