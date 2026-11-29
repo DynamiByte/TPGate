@@ -9,16 +9,16 @@ const log = std.log.scoped(.tpgate);
 
 const build_options = @import("build_options");
 
-fn stdoutSlot() *HANDLE {
+fn stdoutSlot() *?HANDLE {
     return @ptrCast(&std.os.windows.peb().ProcessParameters.hStdOutput);
 }
 
-fn stderrSlot() *HANDLE {
+fn stderrSlot() *?HANDLE {
     return @ptrCast(&std.os.windows.peb().ProcessParameters.hStdError);
 }
 
 extern "kernel32" fn GetLastError() callconv(.winapi) DWORD;
-extern "kernel32" fn GetConsoleWindow() callconv(.winapi) HANDLE;
+extern "kernel32" fn GetConsoleWindow() callconv(.winapi) ?HANDLE;
 extern "kernel32" fn AllocConsole() callconv(.winapi) BOOL;
 extern "kernel32" fn SetConsoleOutputCP(code_page: DWORD) callconv(.winapi) BOOL;
 extern "kernel32" fn WriteFile(handle: HANDLE, data: [*]const u8, length: DWORD, written: *DWORD, overlap: ?*anyopaque) callconv(.winapi) BOOL;
@@ -26,7 +26,6 @@ extern "kernel32" fn CreateFileA(name: [*:0]const u8, access: DWORD, share: DWOR
 extern "kernel32" fn Sleep(milliseconds: DWORD) callconv(.winapi) void;
 
 var active = false;
-var log_handle: HANDLE = null;
 
 pub fn open() bool {
     const created = GetConsoleWindow() == null;
@@ -55,7 +54,7 @@ pub fn write(message: []const u8) void {
     while (remaining.len != 0) {
         const count: DWORD = @intCast(@min(remaining.len, std.math.maxInt(DWORD)));
         var written: DWORD = 0;
-        if (WriteFile(handle, remaining.ptr, count, &written, null) == 0) {
+        if (WriteFile(handle.?, remaining.ptr, count, &written, null) == .FALSE) {
             @atomicStore(bool, &active, false, .release);
             log.warn("console write failed: Win32 {d}", .{GetLastError()});
             return;
@@ -82,8 +81,8 @@ pub fn waitAfterFailure() void {
 
 // reconstruction output
 pub const MutedOutput = struct {
-    output: HANDLE,
-    error_output: HANDLE,
+    output: ?HANDLE,
+    error_output: ?HANDLE,
 
     pub fn restore(self: MutedOutput) void {
         stdoutSlot().* = self.output;
