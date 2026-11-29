@@ -1066,7 +1066,7 @@ fn restoreImports(base: usize, mode: Mode, comptime dump: bool) !void {
 }
 
 pub fn protectionMode() Mode {
-    const base = @intFromPtr(winapi.GetModuleHandleW(null));
+    const base = @intFromPtr(windows.peb().ImageBaseAddress);
     if (base == 0 or rd16(base) != 0x5a4d) return .std;
     const pe = base + rd32(base + 0x3c);
     if (rd32(pe) != 0x00004550) return .std;
@@ -1162,7 +1162,7 @@ test "tp6 entry is uncovered trampoline" {
 pub const MainModuleError = error{InvalidMainModule};
 
 pub fn protectedEntry() MainModuleError!usize {
-    const base = @intFromPtr(winapi.GetModuleHandleW(null));
+    const base = @intFromPtr(windows.peb().ImageBaseAddress);
     if (base == 0 or rd16(base) != 0x5A4D) return error.InvalidMainModule;
     const pe = base + rd32(base + 0x3C);
     if (rd32(pe) != 0x00004550) return error.InvalidMainModule;
@@ -1173,7 +1173,7 @@ pub fn protectedEntry() MainModuleError!usize {
 pub const DisableTlsCallbacksError = error{TlsProtectionFailed} || MainModuleError;
 
 pub fn disableTlsCallbacks() !void {
-    const base = @intFromPtr(winapi.GetModuleHandleW(null));
+    const base = @intFromPtr(windows.peb().ImageBaseAddress);
     if (base == 0 or rd16(base) != 0x5A4D) return error.InvalidMainModule;
     const pe = base + rd32(base + 0x3C);
     if (rd32(pe) != 0x00004550) return error.InvalidMainModule;
@@ -1202,7 +1202,7 @@ pub fn apply(
     mode: Mode,
     comptime options: Options,
 ) !usize {
-    const base = @intFromPtr(winapi.GetModuleHandleW(null));
+    const base = @intFromPtr(windows.peb().ImageBaseAddress);
     if (base == 0) return error.InvalidMainModule;
     logSections(base);
 
