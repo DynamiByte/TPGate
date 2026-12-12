@@ -11,6 +11,7 @@ const log = std.log.scoped(.tpgate);
 const hooks = @import("hooks.zig");
 const recipe = @import("recipe.zig");
 const protection = @import("protection.zig");
+const tp6_sections = @import("tp6_sections.zig");
 const compression = @import("compression.zig");
 
 const winapi = @import("winapi.zig");
@@ -1312,6 +1313,7 @@ pub fn apply(
     };
     log.debug("original entry RVA 0x{x}", .{original_entry});
     try hooks.patchLoaded();
+    if (mode == .tp6) try tp6_sections.restore(base);
     return base + original_entry;
 }
 
