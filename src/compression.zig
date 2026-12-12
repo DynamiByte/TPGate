@@ -12,9 +12,14 @@ pub fn outputSize(wrapper: []const u8) ?usize {
     return (std.mem.readInt(u32, wrapper[8..12], .little) ^ 0x8a0568c1) +% 0x387c84a4;
 }
 
+pub fn inputSize(wrapper: []const u8) ?usize {
+    if (wrapper.len < header_size) return null;
+    return (std.mem.readInt(u32, wrapper[12..16], .little) ^ 0x91b06540) -% 0x41cf9040;
+}
+
 pub fn decode(allocator: std.mem.Allocator, wrapper: []const u8, limit: usize) DecodeError![]u8 {
     const output_size = outputSize(wrapper) orelse return error.InvalidWrapper;
-    const input_size = (std.mem.readInt(u32, wrapper[12..16], .little) ^ 0x91b06540) -% 0x41cf9040;
+    const input_size = inputSize(wrapper) orelse return error.InvalidWrapper;
     if (output_size == 0 or output_size > @min(limit, dictionary_size) or
         input_size < 5 or input_size > wrapper.len - header_size) return error.InvalidWrapper;
     var input = std.Io.Reader.fixed(wrapper[header_size..][0..input_size]);
@@ -41,6 +46,39 @@ pub fn decode(allocator: std.mem.Allocator, wrapper: []const u8, limit: usize) D
     if (dictionary.buf.items.len < output_size) return error.InvalidData;
     dictionary.buf.shrinkRetainingCapacity(output_size);
     return dictionary.buf.toOwnedSlice(allocator);
+}
+
+pub fn decodeChunks(allocator: std.mem.Allocator, source: []const u8, limit: usize) DecodeError![]u8 {
+    var output: std.ArrayList(u8) = .empty;
+    errdefer output.deinit(allocator);
+
+    var cursor: usize = 0;
+    while (source.len - cursor >= header_size and std.mem.startsWith(u8, source[cursor..], magic)) {
+        const input_size = inputSize(source[cursor..]) orelse return error.InvalidWrapper;
+        if (input_size < 5 or input_size > source.len - cursor - header_size) return error.InvalidWrapper;
+        const end = cursor + header_size + input_size;
+        if (output.items.len >= limit) return error.InvalidWrapper;
+        const chunk = try decode(allocator, source[cursor..end], limit - output.items.len);
+        defer allocator.free(chunk);
+        try output.appendSlice(allocator, chunk);
+        cursor = end;
+    }
+    if (cursor == 0) return error.InvalidWrapper;
+    for (source[cursor..]) |byte| {
+        if (byte != 0) return error.InvalidWrapper;
+    }
+    return output.toOwnedSlice(allocator);
+}
+
+test "contiguous compressed chunks with aligned padding" {
+    const wrapper = "\xf8\x57\x57\x57\x54\x02\x00\x00\x9d\x15\x86\x4d\x09\xf5\x7f\xd0\x00\x00\x6f\xfd\xfe\xb3\x5f\xa8\x00";
+    const input = wrapper ++ wrapper ++ "\x00\x00\x00";
+    const output = try decodeChunks(std.testing.allocator, input, 1024);
+    defer std.testing.allocator.free(output);
+    try std.testing.expectEqual(@as(usize, 1024), output.len);
+    for (output) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
+    try std.testing.expectError(error.InvalidWrapper, decodeChunks(std.testing.allocator, input, 1023));
+    try std.testing.expectError(error.InvalidWrapper, decodeChunks(std.testing.allocator, wrapper ++ "\xaa", 1024));
 }
 
 test "bounded wrapper without an end marker" {

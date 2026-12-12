@@ -14,7 +14,6 @@ pub const std_options: std.Options = .{
 
 const shell = tpgate.Shell(.{
     .tp_shell_dummy_export_name = "TpShellEntry", // see `tpgate.def`
-    .mode = .detect, // universal dll
     .restore = .{
         .dump = .{
             .text = build_options.dump_text,

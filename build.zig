@@ -23,14 +23,20 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    const debug = b.option(bool, "debug", "Enable debug logging") orelse config.debug;
+    const console = b.option(bool, "console", "Open a diagnostic console") orelse config.console;
+    const dump_text = b.option(bool, "dump-text", "Dump reconstructed code") orelse config.dumps.text;
+    const dump_sections = b.option(bool, "dump-sections", "Dump decompressed sections") orelse config.dumps.sections;
+    const dump_imports = b.option(bool, "dump-imports", "Dump restored imports") orelse config.dumps.imports;
+
     const options = b.addOptions();
     options.addOption([]const []const u8, "blocked", config.blocked);
     options.addOption([]const [:0]const u8, "shims", config.shims);
-    options.addOption(bool, "debug", config.debug);
-    options.addOption(bool, "dump_text", config.dumps.text);
-    options.addOption(bool, "dump_sections", config.dumps.sections);
-    options.addOption(bool, "dump_imports", config.dumps.imports);
-    options.addOption(bool, "console", config.console);
+    options.addOption(bool, "debug", debug);
+    options.addOption(bool, "dump_text", dump_text);
+    options.addOption(bool, "dump_sections", dump_sections);
+    options.addOption(bool, "dump_imports", dump_imports);
+    options.addOption(bool, "console", console);
 
     const tpgate = b.addModule("tpgate", .{
         .root_source_file = b.path("src/tpgate.zig"),
@@ -55,7 +61,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(standalone);
 
     const test_step = b.step("test", "Run native tests");
-    inline for (.{ "dumps", "restore", "recipe", "fragments", "hooks" }) |name| {
+    inline for (.{ "dumps", "restore", "recipe", "fragments", "hooks", "protection", "compression" }) |name| {
         const module = b.createModule(.{
             .root_source_file = b.path("src/" ++ name ++ ".zig"),
             .target = b.graph.host,

@@ -10,6 +10,7 @@ const log = std.log.scoped(.tpgate);
 
 const hooks = @import("hooks.zig");
 const recipe = @import("recipe.zig");
+const protection = @import("protection.zig");
 const compression = @import("compression.zig");
 
 const winapi = @import("winapi.zig");
@@ -33,7 +34,7 @@ const ProtectedImports = struct {
     ordinal_slots: usize,
 };
 
-pub const Mode = enum { std, tp6 };
+pub const Mode = enum { ace, std, tp6 };
 
 const ModuleCache = struct {
     hash: u64,
@@ -416,11 +417,15 @@ fn decompressSection(
     virtual_size: u32,
     file_alignment: u32,
     comptime dump_contents: bool,
+    chunked: bool,
 ) !void {
     const source: []const u8 = @as([*]const u8, @ptrFromInt(base + rva))[0..raw_size];
     const allocator = std.heap.page_allocator;
     const limit = std.mem.alignForward(usize, virtual_size, file_alignment);
-    const output = compression.decode(allocator, source, limit) catch |err| {
+    const output = (if (chunked)
+        compression.decodeChunks(allocator, source, limit)
+    else
+        compression.decode(allocator, source, limit)) catch |err| {
         log.err("section 0x{x} decode failed: {s}", .{ rva, @errorName(err) });
         return err;
     };
@@ -443,7 +448,7 @@ fn decompressSection(
     if (dump_contents) dumpSection(rva, output);
 }
 
-fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool) !void {
+fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool, chunked_code_rva: ?u32) !void {
     const pe = base + rd32(base + 0x3C);
     const section_count = rd16(pe + 6);
     const optional_size = rd16(pe + 0x14);
@@ -457,10 +462,10 @@ fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool) !void 
         const raw_size = section.size_of_raw_data;
         if (raw_size < compression.header_size or rd32(base + rva) != 0x575757f8) continue;
         log.debug("decompressing {s} section RVA 0x{x}", .{ std.mem.sliceTo(section.name[0..], 0), rva });
-        try decompressSection(base, rva, raw_size, virtual_size, file_alignment, dump_contents);
+        try decompressSection(base, rva, raw_size, virtual_size, file_alignment, dump_contents, rva == (chunked_code_rva orelse 0));
     }
 
-    if (mode == .std) return;
+    if (mode != .tp6) return;
 
     const entry_rva = rd32(pe + 0x28);
     var entry_section: ?[]const u8 = null;
@@ -977,7 +982,7 @@ pub const Options = struct {
 fn restoreImports(base: usize, mode: Mode, comptime dump: bool) !void {
     const allocator = std.heap.page_allocator;
     var decoded = switch (mode) {
-        .std => blk: {
+        .ace, .std => blk: {
             const layout = findProtectedImports(base) orelse return error.ImportTableNotFound;
             log.debug("import table RVA 0x{x}, {d} slots", .{ layout.section_rva, layout.pointer_slots + layout.ordinal_slots });
             break :blk recipe.decode(
@@ -1065,16 +1070,24 @@ fn restoreImports(base: usize, mode: Mode, comptime dump: bool) !void {
     }
 }
 
-pub fn protectionMode() Mode {
+pub fn protectionFamily() protection.Family {
     const base = @intFromPtr(windows.peb().ImageBaseAddress);
-    if (base == 0 or rd16(base) != 0x5a4d) return .std;
+    if (base == 0 or rd16(base) != 0x5a4d) return .unknown;
     const pe = base + rd32(base + 0x3c);
-    if (rd32(pe) != 0x00004550) return .std;
+    if (rd32(pe) != 0x00004550) return .unknown;
+    const section_count = rd16(pe + 6);
+    if (section_count == 0 or section_count > 96) return .unknown;
     const sections: [*]align(1) const coff.SectionHeader = @ptrFromInt(pe + 0x18 + rd16(pe + 0x14));
-    for (sections[0..rd16(pe + 6)]) |section| {
-        if (std.mem.eql(u8, section.name[0..4], ".tp6")) return .tp6;
-    }
-    return .std;
+    return protection.inspect(sections[0..section_count]).family();
+}
+
+pub fn protectionMode() ?Mode {
+    return switch (protectionFamily()) {
+        .tp6 => .tp6,
+        .ace => .ace,
+        .standard => .std,
+        .unknown => null,
+    };
 }
 
 fn findTp6Entry(base: usize, code: ProtectedCode) ?u32 {
@@ -1215,11 +1228,21 @@ pub fn apply(
     const code = findProtectedCode(base) orelse return error.ProtectedCodeNotFound;
     log.debug("protected code RVA 0x{x}, size 0x{x}", .{ code.rva, code.virtual_size });
     const original_entry = blk: {
-        try decryptText(base, code, preserved_address, preserved_size, mode, options.dump.text);
-        try restoreSections(base, mode, options.dump.sections);
+        const code_bytes: [*]const u8 = @ptrFromInt(base + code.rva);
+        if (mode == .ace) {
+            if (!std.mem.startsWith(u8, code_bytes[0..compression.magic.len], compression.magic))
+                return error.AceCodeNotChunked;
+            log.debug("decompressing chunked protected code RVA 0x{x}", .{code.rva});
+            try restoreSections(base, mode, options.dump.sections, code.rva);
+            if (options.dump.text)
+                @import("dumps.zig").writeFile("decrypted_text.bin", code_bytes[0..code.virtual_size]);
+        } else {
+            try decryptText(base, code, preserved_address, preserved_size, mode, options.dump.text);
+            try restoreSections(base, mode, options.dump.sections, null);
+        }
         try restoreImports(base, mode, options.dump.imports);
         break :blk switch (mode) {
-            .std => findOriginalEntry(base, code),
+            .ace, .std => findOriginalEntry(base, code),
             .tp6 => findTp6Entry(base, code),
         } orelse return error.OriginalEntryNotFound;
     };

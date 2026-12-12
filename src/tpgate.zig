@@ -12,7 +12,6 @@ var self_module: windows.HINSTANCE = undefined;
 pub const ShellOptions = struct {
     /// This symbol must be also exported as ordinal 1.
     tp_shell_dummy_export_name: []const u8,
-    mode: Mode,
     restore: restore.Options,
     /// Called right before starting the restoration of application modules.
     ///
@@ -26,15 +25,6 @@ pub const ShellOptions = struct {
     on_restore_complete: ?fn () bool = null,
     /// Called if the executable restoration has failed.
     on_restore_failed: ?fn (RestoreError) void = null,
-
-    pub const Mode = enum {
-        /// Recognize target TPShell version at runtime and emulate it.
-        detect,
-        /// Emulate post-TP6 behavior.
-        std,
-        /// Emulate TPShell v6 behavior.
-        tp6,
-    };
 };
 
 var not_initialized: std.atomic.Value(bool) = .init(true);
@@ -49,7 +39,8 @@ pub fn Shell(comptime options: ShellOptions) type {
     return struct {
         pub const InitError = interceptor.ReplaceError ||
             restore.MainModuleError ||
-            restore.DisableTlsCallbacksError;
+            restore.DisableTlsCallbacksError ||
+            error{UnsupportedProtectionFamily};
 
         pub const InitOptions = struct {
             self_module: windows.HINSTANCE,
@@ -59,23 +50,31 @@ pub fn Shell(comptime options: ShellOptions) type {
             assert(not_initialized.swap(false, .monotonic));
             self_module = init_options.self_module;
 
+            const family = restore.protectionFamily();
+            log.info("executable protection family: {s}", .{@tagName(family)});
             try restore.disableTlsCallbacks();
             protected_entry = try restore.protectedEntry();
 
-            const bootstrap_fn_ptr: *const anyopaque = switch (options.mode) {
+            const selected_mode = restore.protectionMode() orelse return error.UnsupportedProtectionFamily;
+            const bootstrap_fn_ptr: *const anyopaque = switch (selected_mode) {
+                .ace => &bootstrapAce,
                 .std => &bootstrapStd,
                 .tp6 => &bootstrapTp6,
-                .detect => switch (restore.protectionMode()) {
-                    .std => &bootstrapStd,
-                    .tp6 => &bootstrapTp6,
-                },
             };
 
             const entry_point_ptr = try restore.protectedEntry();
             try interceptor.replace(entry_point_ptr, bootstrap_fn_ptr);
         }
 
+        fn bootstrapAce() callconv(.winapi) windows.DWORD {
+            return bootstrapRegular(.ace);
+        }
+
         fn bootstrapStd() callconv(.winapi) windows.DWORD {
+            return bootstrapRegular(.std);
+        }
+
+        fn bootstrapRegular(comptime mode: restore.Mode) windows.DWORD {
             if (options.before_restore_begin) |beforeRestore|
                 if (!beforeRestore()) return 1;
 
@@ -83,7 +82,7 @@ pub fn Shell(comptime options: ShellOptions) type {
                 @ptrCast(self_module),
                 protected_entry,
                 interceptor.replacement_size,
-                .std,
+                mode,
                 options.restore,
             ) catch |err| {
                 if (options.on_restore_failed) |onFail|
