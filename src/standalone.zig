@@ -137,13 +137,24 @@ fn onCompletion() bool {
 }
 
 extern "kernel32" fn LoadLibraryA(name: [*:0]const u8) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn GetProcAddress(module: *anyopaque, name: [*:0]const u8) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GetLastError() callconv(.winapi) windows.DWORD;
+
+const ShimInitialize = *const fn () callconv(.winapi) windows.BOOL;
 
 fn loadShims() error{AlreadyReported}!void {
     for (build_options.shims) |path| {
-        if (LoadLibraryA(path) == null) {
+        const module = LoadLibraryA(path) orelse {
             log.err("DLL {s} load failed: Win32 {d}", .{ path, GetLastError() });
             return error.AlreadyReported;
+        };
+        if (GetProcAddress(module, "TPGateShimInitialize")) |symbol| {
+            const initialize: ShimInitialize = @ptrCast(symbol);
+            if (initialize() == .FALSE) {
+                log.err("DLL {s} initialization failed", .{path});
+                return error.AlreadyReported;
+            }
+            log.info("DLL {s} initialized", .{path});
         }
     }
 }
