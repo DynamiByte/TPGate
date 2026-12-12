@@ -19,6 +19,7 @@ const HMODULE = winapi.HMODULE;
 const ProtectedCode = struct {
     rva: u32,
     virtual_size: u32,
+    raw_size: u32 = 0,
 };
 
 const TextKey = struct {
@@ -86,6 +87,10 @@ fn findProtectedCode(base: usize) ?ProtectedCode {
             result = .{
                 .rva = section.virtual_address,
                 .virtual_size = virtual_size,
+                .raw_size = if (@as(u64, section.virtual_address) + section.size_of_raw_data <= image_size)
+                    section.size_of_raw_data
+                else
+                    0,
             };
         }
     }
@@ -294,8 +299,67 @@ fn scanTextKey(base: usize, code: ProtectedCode, corroborate_word: bool) error{O
     return null;
 }
 
+const page_cipher_multiplier: u64 = 0x54c81ea2;
+const page_cipher_offset: u64 = 0x9468d8b4;
+
+fn scalarKeyFromPadding(base: usize, code: ProtectedCode, first_offset: usize, end_offset: usize) ?TextKey {
+    const maximum = @as(usize, code.raw_size);
+    var offset = std.mem.alignForward(usize, first_offset, 8);
+    while (offset + 16 <= @min(end_offset, maximum)) : (offset += 8) {
+        const index = offset / 8;
+        if ((index & 511) == 511) continue;
+        for ([_]u8{ 0xcc, 0x90, 0 }) |byte| {
+            const fill = @as(u64, byte) * 0x0101010101010101;
+            const first = rd64(base + code.rva + offset) ^ fill;
+            const second = rd64(base + code.rva + offset + 8) ^ fill;
+            const step = second -% first;
+            if (step % page_cipher_multiplier != 0) continue;
+            const scalar = step / page_cipher_multiplier;
+            if (scalar == 0 or scalar > std.math.maxInt(u32)) continue;
+            const seed = ((scalar +% code.rva) *% page_cipher_multiplier -% page_cipher_offset) *% scalar;
+            const position = (index & 511) + 4096 * (index >> 9);
+            if (first != seed +% step *% position) continue;
+            return .{ .seed = seed, .step = step };
+        }
+    }
+    return null;
+}
+
 fn findTextKey(base: usize, code: ProtectedCode) error{OutOfMemory}!?TextKey {
-    return (try scanTextKey(base, code, true)) orelse (try scanTextKey(base, code, false));
+    if (try scanTextKey(base, code, true)) |key| return key;
+    if (try scanTextKey(base, code, false)) |key| return key;
+    if (code.raw_size <= code.virtual_size) return null;
+    return scalarKeyFromPadding(base, code, code.virtual_size, code.raw_size);
+}
+
+test "recover page scalar from raw alignment padding beyond virtual code" {
+    const code: ProtectedCode = .{ .rva = 0x1000, .virtual_size = 0x1b0, .raw_size = 0x200 };
+    const scalar: u64 = 0xee84a23f;
+    const seed = ((scalar +% code.rva) *% page_cipher_multiplier -% page_cipher_offset) *% scalar;
+    const step = scalar * page_cipher_multiplier;
+    var image: [0x1200]u8 = @splat(0);
+    var offset: usize = code.virtual_size;
+    while (offset + 8 <= code.raw_size) : (offset += 8) {
+        const index = offset / 8;
+        const position = (index & 511) + 4096 * (index >> 9);
+        std.mem.writeInt(u64, image[code.rva + offset ..][0..8], seed +% step *% position, .little);
+    }
+    const recovered = scalarKeyFromPadding(@intFromPtr(&image), code, code.virtual_size, code.raw_size).?;
+    try std.testing.expectEqual(seed, recovered.seed);
+    try std.testing.expectEqual(step, recovered.step);
+    try std.testing.expect(scalarKeyFromPadding(@intFromPtr(&image), code, 0, code.virtual_size) == null);
+}
+
+test "reject raw padding without a consistent page cipher" {
+    const code: ProtectedCode = .{ .rva = 0x1000, .virtual_size = 0x1b0, .raw_size = 0x200 };
+    var image: [0x1200]u8 = @splat(0);
+    var value: u64 = 0x1122334455667788;
+    var offset: usize = code.virtual_size;
+    while (offset + 8 <= code.raw_size) : (offset += 8) {
+        std.mem.writeInt(u64, image[code.rva + offset ..][0..8], value, .little);
+        value +%= 0xdeadbeef01020304;
+    }
+    try std.testing.expect(scalarKeyFromPadding(@intFromPtr(&image), code, code.virtual_size, code.raw_size) == null);
 }
 
 fn hasPlainPadding(base: usize, code: ProtectedCode) bool {
