@@ -513,7 +513,7 @@ fn decompressSection(
     if (dump_contents) dumpSection(rva, output);
 }
 
-fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool, chunked_code_rva: ?u32) !void {
+fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool, chunked_code_rva: ?u32) !?recipe.Decoded {
     const pe = base + rd32(base + 0x3C);
     const section_count = rd16(pe + 6);
     const optional_size = rd16(pe + 0x14);
@@ -530,15 +530,25 @@ fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool, chunke
         try decompressSection(base, rva, raw_size, virtual_size, file_alignment, dump_contents, rva == (chunked_code_rva orelse 0));
     }
 
-    if (mode != .tp6) return;
+    if (mode != .tp6) return null;
+
+    log.debug("decoding embedded import table", .{});
+    var decoded = recipe.decodeFromEmbeddedTable(std.heap.page_allocator, base) catch |err| {
+        log.err("import recipe decode failed: {s}", .{@errorName(err)});
+        return err;
+    };
+    errdefer decoded.deinit(std.heap.page_allocator);
+    const recipe_wrapper_rva = decoded.wrapper_rva orelse return error.RecipeNotFound;
 
     const entry_rva = rd32(pe + 0x28);
     var entry_section: ?[]const u8 = null;
+    var entry_section_rva: u32 = 0;
     for (sections[0..section_count]) |section| {
         if (entry_rva >= section.virtual_address and
             entry_rva < @as(u64, section.virtual_address) + section.virtual_size)
         {
             entry_section = @as([*]const u8, @ptrFromInt(base + section.virtual_address))[0..section.virtual_size];
+            entry_section_rva = section.virtual_address;
             break;
         }
     }
@@ -552,6 +562,7 @@ fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool, chunke
         var restored = false;
         while (std.mem.indexOfPos(u8, entry, cursor, compression.magic)) |candidate| {
             cursor = candidate + 1;
+            if (recipe_wrapper_rva == entry_section_rva + @as(u32, @intCast(candidate))) continue;
             const output = compression.decode(std.heap.page_allocator, entry[candidate..], padded_size) catch |err| {
                 if (err == error.OutOfMemory) return err;
                 continue;
@@ -578,6 +589,7 @@ fn restoreSections(base: usize, mode: Mode, comptime dump_contents: bool, chunke
             return error.SectionPayloadNotFound;
         }
     }
+    return decoded;
 }
 
 // protected imports
@@ -1044,9 +1056,9 @@ pub const Options = struct {
     },
 };
 
-fn restoreImports(base: usize, mode: Mode, comptime dump: bool) !void {
+fn restoreImports(base: usize, mode: Mode, comptime dump: bool, tp6_recipe: ?recipe.Decoded) !void {
     const allocator = std.heap.page_allocator;
-    var decoded = switch (mode) {
+    var decoded = if (tp6_recipe) |prepared| prepared else switch (mode) {
         .ace, .std => blk: {
             const layout = findProtectedImports(base) orelse return error.ImportTableNotFound;
             log.debug("import table RVA 0x{x}, {d} slots", .{ layout.section_rva, layout.pointer_slots + layout.ordinal_slots });
@@ -1059,15 +1071,12 @@ fn restoreImports(base: usize, mode: Mode, comptime dump: bool) !void {
                 layout.pointer_slots + layout.ordinal_slots,
             );
         },
-        .tp6 => blk: {
-            log.debug("decoding embedded import table", .{});
-            break :blk recipe.decodeFromEmbeddedTable(allocator, base);
-        },
+        .tp6 => unreachable,
     } catch |err| {
         log.err("import recipe decode failed: {s}", .{@errorName(err)});
         return err;
     };
-    defer decoded.deinit(allocator);
+    defer if (tp6_recipe == null) decoded.deinit(allocator);
     log.debug("restoring {d} imports across {d} modules", .{ decoded.records.len, decoded.module_runs });
 
     var dump_records: ?[]@import("dumps.zig").Import = null;
@@ -1293,20 +1302,22 @@ pub fn apply(
 
     const code = findProtectedCode(base) orelse return error.ProtectedCodeNotFound;
     log.debug("protected code RVA 0x{x}, size 0x{x}", .{ code.rva, code.virtual_size });
+    var tp6_recipe: ?recipe.Decoded = null;
+    defer if (tp6_recipe) |*decoded| decoded.deinit(std.heap.page_allocator);
     const original_entry = blk: {
         const code_bytes: [*]const u8 = @ptrFromInt(base + code.rva);
         if (mode == .ace) {
             if (!std.mem.startsWith(u8, code_bytes[0..compression.magic.len], compression.magic))
                 return error.AceCodeNotChunked;
             log.debug("decompressing chunked protected code RVA 0x{x}", .{code.rva});
-            try restoreSections(base, mode, options.dump.sections, code.rva);
+            tp6_recipe = try restoreSections(base, mode, options.dump.sections, code.rva);
             if (options.dump.text)
                 @import("dumps.zig").writeFile("decrypted_text.bin", code_bytes[0..code.virtual_size]);
         } else {
             try decryptText(base, code, preserved_address, preserved_size, mode, options.dump.text);
-            try restoreSections(base, mode, options.dump.sections, null);
+            tp6_recipe = try restoreSections(base, mode, options.dump.sections, null);
         }
-        try restoreImports(base, mode, options.dump.imports);
+        try restoreImports(base, mode, options.dump.imports, tp6_recipe);
         break :blk switch (mode) {
             .ace, .std => findOriginalEntry(base, code),
             .tp6 => findTp6Entry(base, code),

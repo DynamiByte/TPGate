@@ -23,6 +23,7 @@ pub const Record = struct {
 pub const Decoded = struct {
     records: []Record,
     module_runs: usize,
+    wrapper_rva: ?u32 = null,
 
     pub fn deinit(self: *Decoded, allocator: std.mem.Allocator) void {
         allocator.free(self.records);
@@ -375,6 +376,7 @@ pub fn decodeFromEmbeddedTable(allocator: std.mem.Allocator, base: usize) Decode
     const sections: [*]align(1) const coff.SectionHeader = @ptrFromInt(pe + 0x18 + rd16(pe + 0x14));
 
     var entry_section: ?[]const u8 = null;
+    var entry_section_rva: u32 = 0;
     for (sections[0..section_count]) |section| {
         const rva = section.virtual_address;
         if (rva >= image_size) continue;
@@ -382,6 +384,7 @@ pub fn decodeFromEmbeddedTable(allocator: std.mem.Allocator, base: usize) Decode
         if (entry_rva >= rva and entry_rva < @as(u64, rva) + size) {
             if (entry_section != null) return error.InvalidPe;
             entry_section = @as([*]const u8, @ptrFromInt(base + rva))[0..size];
+            entry_section_rva = rva;
         }
     }
     const entry = entry_section orelse return error.InvalidPe;
@@ -396,7 +399,9 @@ pub fn decodeFromEmbeddedTable(allocator: std.mem.Allocator, base: usize) Decode
         defer allocator.free(output);
         var offset: usize = 0;
         while (offset + decoder.block_size <= output.len) : (offset += decoder.block_size) {
-            if (try decodeEmbeddedTable(allocator, base, image_size, sections[0..section_count], output, offset)) |decoded| {
+            if (try decodeEmbeddedTable(allocator, base, image_size, sections[0..section_count], output, offset)) |result| {
+                var decoded = result;
+                decoded.wrapper_rva = entry_section_rva + @as(u32, @intCast(candidate - 1));
                 return decoded;
             }
         }
