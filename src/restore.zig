@@ -39,7 +39,7 @@ const ProtectedImports = struct {
 pub const Mode = enum { ace, std, tp6 };
 
 const ModuleCache = struct {
-    hash: u64,
+    metadata: u64,
     module: HMODULE,
 };
 
@@ -1106,17 +1106,26 @@ fn restoreImports(base: usize, mode: Mode, comptime dump: bool, tp6_recipe: ?rec
     for (decoded.records, 0..) |record, index| {
         const module: HMODULE = module: {
             for (cache[0..cache_count]) |cached| {
-                if (cached.hash == record.module_hash) {
+                if (cached.metadata == record.metadata) {
                     break :module cached.module;
                 }
             } else {
                 const encoded_length: u32 = @truncate(record.metadata >> 32);
                 const expected_length: usize = if (encoded_length >= 2) encoded_length - 2 else 0;
-                const module = findModule(record.module_hash, expected_length) orelse {
+                var named_module: ?HMODULE = null;
+                if (decoded.modules) |modules| {
+                    for (modules) |descriptor| {
+                        if (descriptor.metadata == record.metadata) {
+                            named_module = winapi.LoadLibraryW(@ptrCast(descriptor.name.ptr));
+                            break;
+                        }
+                    }
+                }
+                const module = named_module orelse findModule(record.module_hash, expected_length) orelse {
                     log.err("import module hash 0x{x} not found for slot 0x{x}", .{ record.module_hash, record.slot_rva });
                     return error.ImportModuleNotFound;
                 };
-                cache[cache_count] = .{ .hash = record.module_hash, .module = module };
+                cache[cache_count] = .{ .metadata = record.metadata, .module = module };
                 cache_count += 1;
                 break :module module;
             }

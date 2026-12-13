@@ -20,12 +20,22 @@ pub const Record = struct {
     metadata: u64,
 };
 
+pub const Module = struct {
+    metadata: u64,
+    name: []u16,
+};
+
 pub const Decoded = struct {
     records: []Record,
     module_runs: usize,
     wrapper_rva: ?u32 = null,
+    modules: ?[]Module = null,
 
     pub fn deinit(self: *Decoded, allocator: std.mem.Allocator) void {
+        if (self.modules) |modules| {
+            for (modules) |module| allocator.free(module.name);
+            allocator.free(modules);
+        }
         allocator.free(self.records);
         self.* = undefined;
     }
@@ -117,6 +127,104 @@ fn logicalWord(output: []const u8, recipe_offset: usize, index: usize) u32 {
     const block_offset = recipe_offset + index / decoder.lane_count * decoder.block_size;
     const block: *const [decoder.block_size]u8 = @ptrCast(output[block_offset..][0..decoder.block_size]);
     return decoder.decodeLane(block, @intCast(index & (decoder.lane_count - 1)));
+}
+
+fn streamWord(output: []const u8, recipe_offset: usize, full_blocks: usize, fragment_size: usize, index: usize) ?u32 {
+    const block_index = index / decoder.lane_count;
+    const block_offset = recipe_offset + block_index * decoder.block_size;
+    const lane = index % decoder.lane_count;
+    if (block_index < full_blocks) {
+        const block: *const [decoder.block_size]u8 = @ptrCast(output[block_offset..][0..decoder.block_size]);
+        return decoder.decodeLane(block, @intCast(lane));
+    }
+    if (block_index == full_blocks and fragment_size != 0) {
+        return decoder.decodePartialLane(output[block_offset..][0..fragment_size], lane);
+    }
+    return null;
+}
+
+fn streamByte(output: []const u8, recipe_offset: usize, full_blocks: usize, fragment_size: usize, index: usize) ?u8 {
+    const word = streamWord(output, recipe_offset, full_blocks, fragment_size, index / 4) orelse return null;
+    return @truncate(word >> @as(u5, @intCast((index & 3) * 8)));
+}
+
+fn nameHash(name: []const u16) ?u64 {
+    var fnv: u32 = 0x811c9dc5;
+    var polynomial: u32 = 0;
+    for (name) |unit| {
+        if (unit == 0 or unit > 0x7f) return null;
+        const byte = std.ascii.toLower(@as(u8, @intCast(unit)));
+        fnv = fnv *% 0x01000193 ^ byte;
+        polynomial = polynomial *% 131 +% byte;
+    }
+    return @as(u64, fnv) << 32 | polynomial;
+}
+
+fn decodeModules(
+    allocator: std.mem.Allocator,
+    output: []const u8,
+    recipe_offset: usize,
+    records: []const Record,
+) DecodeError!?[]Module {
+    const module_count = logicalWord(output, recipe_offset, 3);
+    if (module_count == 0 or module_count > records.len) return null;
+    const descriptor_end = 5 + records.len * 9 + @as(usize, module_count) * 2;
+    const logical_end = 12 + @as(usize, logicalWord(output, recipe_offset, 0));
+    if (descriptor_end * 4 > logical_end) return null;
+
+    var full_blocks = logical_end / (decoder.lane_count * 4);
+    const remainder = logical_end % (decoder.lane_count * 4);
+    var fragment_size: usize = 0;
+    if (remainder > 128) {
+        full_blocks += 1;
+    } else if (remainder != 0) {
+        fragment_size = decoder.fragmentSize(remainder) orelse return null;
+    }
+    const physical_bytes = full_blocks * decoder.block_size + fragment_size;
+    if (physical_bytes > output.len - recipe_offset) return null;
+
+    const modules = allocator.alloc(Module, module_count) catch return error.OutOfMemory;
+    var initialized: usize = 0;
+    var keep = false;
+    defer if (!keep) {
+        for (modules[0..initialized]) |module| allocator.free(module.name);
+        allocator.free(modules);
+    };
+
+    var next_offset: usize = 8 + records.len * 0x24 + @as(usize, module_count) * 8;
+    for (modules, 0..) |*module, index| {
+        const word_index = 5 + records.len * 9 + index * 2;
+        const low = streamWord(output, recipe_offset, full_blocks, fragment_size, word_index) orelse return null;
+        const high = streamWord(output, recipe_offset, full_blocks, fragment_size, word_index + 1) orelse return null;
+        const metadata = @as(u64, low) | @as(u64, high) << 32;
+        if (low != next_offset or high < 2) return null;
+        const name_end = std.math.add(usize, next_offset, @as(usize, high) * 2) catch return null;
+        if (name_end > logicalWord(output, recipe_offset, 0)) return null;
+
+        var hash: ?u64 = null;
+        for (records) |record| {
+            if (record.metadata == metadata) {
+                if (hash != null and hash.? != record.module_hash) return null;
+                hash = record.module_hash;
+            }
+        }
+        const wanted_hash = hash orelse return null;
+        const name = allocator.alloc(u16, high) catch return error.OutOfMemory;
+        module.* = .{ .metadata = metadata, .name = name };
+        initialized += 1;
+        for (name, 0..) |*unit, unit_index| {
+            const start = 12 + next_offset + unit_index * 2;
+            const lo = streamByte(output, recipe_offset, full_blocks, fragment_size, start) orelse return null;
+            const hi = streamByte(output, recipe_offset, full_blocks, fragment_size, start + 1) orelse return null;
+            unit.* = @as(u16, lo) | @as(u16, hi) << 8;
+        }
+        if (name[name.len - 1] != 0 or name[name.len - 2] != 0 or
+            nameHash(name[0 .. name.len - 2]) != wanted_hash) return null;
+        next_offset = name_end;
+    }
+    if (next_offset != logicalWord(output, recipe_offset, 0)) return null;
+    keep = true;
+    return modules;
 }
 
 fn recordAt(output: []const u8, recipe_offset: usize, word_index: usize) Record {
@@ -222,10 +330,15 @@ fn decodeAt(
         }
     }
     if (module_runs != table.groups) return null;
+    const modules = if (header_count == 5 + table.slots.len)
+        try decodeModules(allocator, output, recipe_offset, records)
+    else
+        null;
     records_owned = false;
     return .{
         .records = records,
         .module_runs = module_runs,
+        .modules = modules,
     };
 }
 
