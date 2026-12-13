@@ -1288,6 +1288,7 @@ pub fn apply(
         .self = self_module,
         .base = base,
         .blocked_libraries = options.blocked_libraries,
+        .tp6 = mode == .tp6,
     });
 
     const code = findProtectedCode(base) orelse return error.ProtectedCodeNotFound;
@@ -1312,6 +1313,7 @@ pub fn apply(
         } orelse return error.OriginalEntryNotFound;
     };
     log.debug("original entry RVA 0x{x}", .{original_entry});
+    if (mode == .tp6) try hooks.prepareFragmentData();
     try hooks.patchLoaded();
     if (mode == .tp6) try tp6_sections.restore(base);
     return base + original_entry;

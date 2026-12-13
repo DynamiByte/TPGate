@@ -27,4 +27,5 @@ To undo the replacement, remove the copied DLL and restore the backup.
 - TPGate reconstructs the executable's protected code and compressed sections, restores imports from TPShell's recipe, then runs the original entry point.
 - It redirects `LoadLibrary*`, `GetProcAddress`, and `FreeLibrary` imports in loaded DLLs and restores TPShell native fragments there, including in DLLs loaded later.
 - By default, TPGate blocks `ACE-Base64.dll` when loaded through redirected `LoadLibrary*` functions.
+- For TP6 clients missing native fragments in the executable, leave the original TPShell DLL beside the executable with its `.dll` extension replaced by `.tpo`.
 - See tested games [here](TESTED.md).

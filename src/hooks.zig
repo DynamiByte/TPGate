@@ -10,6 +10,10 @@ const HMODULE = winapi.HMODULE;
 
 const fragments = @import("fragments.zig");
 
+pub fn prepareFragmentData() !void {
+    try fragments.prepareShell();
+}
+
 fn patchDependencies(module_maybe: ?HMODULE) ?HMODULE {
     const module = module_maybe orelse return null;
 
@@ -48,6 +52,7 @@ pub fn patchLoaded() !void {
 var self: HMODULE = undefined; // Populated by `initialize`
 var main_base: usize = undefined; // Populated by `initialize`
 var blocked_libraries: []const []const u8 = undefined; // Populated by `initialize`
+var tp6: bool = undefined; // populated by `initialize`
 
 var patch_lock = windows.SRWLOCK_INIT;
 const load_names = .{ "LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "GetProcAddress", "FreeLibrary" };
@@ -58,12 +63,14 @@ pub const Options = struct {
     self: HMODULE,
     base: usize,
     blocked_libraries: []const []const u8,
+    tp6: bool,
 };
 
 pub fn initialize(options: Options) void {
     self = options.self;
     main_base = options.base;
     blocked_libraries = options.blocked_libraries;
+    tp6 = options.tp6;
 
     loader_modules = @splat(null);
     original_addresses = @splat(@splat(0));
@@ -134,7 +141,7 @@ fn patch(module_maybe: ?HMODULE) !void {
             }
         }
     }
-    fragments.restore(module, main_base) catch |err| {
+    fragments.restore(module, main_base, tp6) catch |err| {
         log.err("native fragment restore failed in module 0x{x}: {s}", .{ base, @errorName(err) });
         return err;
     };

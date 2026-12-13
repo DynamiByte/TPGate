@@ -5,6 +5,7 @@ const log = std.log.scoped(.tpgate);
 
 const compression = @import("compression.zig");
 const interceptor = @import("interceptor.zig");
+const shell_data = @import("shell_data.zig");
 
 const winapi = @import("winapi.zig");
 
@@ -56,20 +57,20 @@ const Record = struct {
 
 const Run = struct { start: usize, end: usize, code_size: usize };
 
-fn findRun(data: []const u8, layout: Layout) ?Run {
+fn findRun(data: []const u8, layout: Layout, required_calls: usize) ?Run {
     var start: usize = 0;
     while (start + 16 <= data.len) : (start += 1) {
         var offset = start;
         var code_size: usize = 0;
-        var matched_call = false;
+        var matched_calls: usize = 0;
         while (offset + 16 <= data.len) {
             const item = Record.decode(data[offset..]);
             if (!item.matches(layout, data.len - offset - 16)) break;
-            matched_call = matched_call or item.referencesCall(layout);
+            if (item.referencesCall(layout)) matched_calls += 1;
             code_size += item.size + 19;
             offset += 16 + item.size;
         }
-        if (matched_call) return .{ .start = start, .end = offset, .code_size = code_size };
+        if (matched_calls >= required_calls) return .{ .start = start, .end = offset, .code_size = code_size };
     }
     return null;
 }
@@ -132,7 +133,34 @@ fn restoreRun(data: []const u8, run: Run, layout: Layout) !void {
     log.debug("restored native fragments in module 0x{x}, {d} bytes", .{ layout.base, run.code_size });
 }
 
-fn restorePayload(layout: Layout, base: usize) !void {
+var original_shell_data: ?[]u8 = null;
+var original_shell_checked = false;
+
+pub fn prepareShell() !void {
+    if (original_shell_checked) return;
+    original_shell_data = try shell_data.load(std.heap.page_allocator);
+    original_shell_checked = true;
+}
+
+const ShellRun = struct { data: []const u8, run: Run };
+
+fn findShellRun(data: []const u8, layout: Layout) ?ShellRun {
+    if (data.len < 8 or std.mem.readInt(u32, data[0..4], .little) != 0x9856d69a) return null;
+    const count = (std.mem.readInt(u32, data[4..8], .little) ^ 0xeca953dc) +% 0xb6208be5;
+    if (count == 0 or count > (data.len - 8) / 8) return null;
+    var cursor: usize = 8 + @as(usize, count) * 8;
+    for (0..count) |index| {
+        const descriptor = 8 + index * 8;
+        const length = (std.mem.readInt(u32, data[descriptor + 4 ..][0..4], .little) ^ 0x00670c3d) +% 0x3ca1095a;
+        if (length > data.len - cursor) return null;
+        const block = data[cursor..][0..length];
+        if (findRun(block, layout, 2)) |run| return .{ .data = block, .run = run };
+        cursor += length;
+    }
+    return null;
+}
+
+fn restorePayload(layout: Layout, base: usize, tp6: bool) !void {
     const pe = base + rd32(base + 0x3c);
     const entry = rd32(pe + 0x28);
     const sections: [*]align(1) const coff.SectionHeader = @ptrFromInt(pe + 0x18 + rd16(pe + 0x14));
@@ -154,13 +182,23 @@ fn restorePayload(layout: Layout, base: usize) !void {
                 continue;
             };
             defer allocator.free(data);
-            if (findRun(data, layout)) |run| return restoreRun(data, run, layout);
+            if (findRun(data, layout, 1)) |run| return restoreRun(data, run, layout);
         }
+    }
+    if (tp6) {
+        if (original_shell_data) |data| {
+            if (findShellRun(data, layout)) |match| {
+                log.debug("original shell fragments matched module 0x{x}", .{layout.base});
+                return restoreRun(match.data, match.run, layout);
+            }
+        }
+        log.err("TP6 native fragments missing for module 0x{x}; original TPShell DLL data unavailable or unmatched", .{layout.base});
+        return error.MissingTp6Fragments;
     }
     log.debug("no native fragment payload for module 0x{x}", .{layout.base});
 }
 
-pub fn restore(module: ?*anyopaque, main_base: usize) !void {
+pub fn restore(module: ?*anyopaque, main_base: usize, tp6: bool) !void {
     const base = @intFromPtr(module);
     const pe = base + rd32(base + 0x3c);
     const sections: [*]align(1) const coff.SectionHeader = @ptrFromInt(pe + 0x18 + rd16(pe + 0x14));
@@ -174,7 +212,7 @@ pub fn restore(module: ?*anyopaque, main_base: usize) !void {
         const tail = @as([*]const u8, @ptrFromInt(base + layout.tail))[0 .. layout.end - layout.tail];
         if (std.mem.indexOf(u8, tail, "\xff\x25") != null) continue;
         log.debug("module 0x{x} .tvm0 RVA 0x{x}, missing 0x{x} bytes", .{ base, section.virtual_address, tail.len });
-        try restorePayload(layout, main_base);
+        try restorePayload(layout, main_base, tp6);
     }
 }
 
@@ -195,12 +233,26 @@ test "fragment run includes call-site junk and unreferenced continuations" {
         std.mem.writeInt(u32, data[start + 12 ..][0..4], (item.size -% 0x3e817d55) ^ 0x9496cc41, .little);
         data[start + 16] = 0xc3;
     }
-    const run = findRun(&data, layout).?;
+    const run = findRun(&data, layout, 1).?;
     try std.testing.expectEqual(@as(usize, 7), run.start);
     try std.testing.expectEqual(data.len, run.end);
     try std.testing.expectEqual(@as(usize, 40), run.code_size);
+    try std.testing.expect(findRun(&data, layout, 2) == null);
+    image[35] = 0xe8;
+    std.mem.writeInt(u32, image[36..40], 86 - 40, .little);
+    const confirmed = findRun(&data, layout, 2).?;
+    try std.testing.expectEqual(run.start, confirmed.start);
+    var container: [16 + data.len]u8 = @splat(0);
+    std.mem.writeInt(u32, container[0..4], 0x9856d69a, .little);
+    std.mem.writeInt(u32, container[4..8], (1 -% @as(u32, 0xb6208be5)) ^ 0xeca953dc, .little);
+    std.mem.writeInt(u32, container[12..16], (@as(u32, data.len) -% 0x3ca1095a) ^ 0x00670c3d, .little);
+    @memcpy(container[16..], &data);
+    const shell_run = findShellRun(&container, layout).?;
+    try std.testing.expectEqual(run.start, shell_run.run.start);
     image[17] = 0x90;
-    try std.testing.expectEqual(@as(?Run, null), findRun(&data, layout));
+    try std.testing.expect(findShellRun(&container, layout) == null);
+    image[35] = 0x90;
+    try std.testing.expectEqual(@as(?Run, null), findRun(&data, layout, 1));
     const item = Record.decode(data[7..]);
     try std.testing.expect(!item.matches(.{ .base = layout.base, .tail = 80, .end = 107 }, 1));
     try std.testing.expect(!item.matches(layout, 0));
