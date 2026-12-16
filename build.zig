@@ -61,7 +61,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(standalone);
 
     const test_step = b.step("test", "Run native tests");
-    inline for (.{ "dumps", "restore", "recipe", "fragments", "hooks", "protection", "compression", "tp6_sections" }) |name| {
+    inline for (.{ "dumps", "restore", "hooks", "compression" }) |name| {
         const module = b.createModule(.{
             .root_source_file = b.path("src/" ++ name ++ ".zig"),
             .target = b.graph.host,

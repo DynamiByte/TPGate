@@ -1,4 +1,4 @@
-// library loader hooks
+//! library loader hooks
 const std = @import("std");
 const windows = std.os.windows;
 const HANDLE = windows.HANDLE;
@@ -8,7 +8,7 @@ const log = std.log.scoped(.tpgate);
 const winapi = @import("winapi.zig");
 const HMODULE = winapi.HMODULE;
 
-const fragments = @import("fragments.zig");
+const fragments = @import("hooks/fragments.zig");
 
 pub fn prepareFragmentData() !void {
     try fragments.prepareShell();
@@ -210,4 +210,8 @@ pub fn getProcAddress(module: HMODULE, name: [*:0]const u8) callconv(.winapi) ?*
 pub fn freeLibrary(module: HMODULE) callconv(.winapi) windows.BOOL {
     if (blocked_libraries.len != 0 and module == self) return .TRUE;
     return winapi.FreeLibrary(module);
+}
+
+test {
+    _ = @import("hooks/fragments.zig");
 }

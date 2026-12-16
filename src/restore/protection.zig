@@ -1,6 +1,8 @@
-// protection family detection
+//! protection family detection
 const std = @import("std");
 const coff = std.coff;
+
+pub const Mode = enum { ace, std, tp6 };
 
 pub const Family = enum {
     unknown,

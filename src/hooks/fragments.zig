@@ -1,13 +1,13 @@
-// native fragment restoration
+//! native fragment restoration
 const std = @import("std");
 const coff = std.coff;
 const log = std.log.scoped(.tpgate);
 
-const compression = @import("compression.zig");
-const interceptor = @import("interceptor.zig");
+const compression = @import("../compression.zig");
+const interceptor = @import("../interceptor.zig");
 const shell_data = @import("shell_data.zig");
 
-const winapi = @import("winapi.zig");
+const winapi = @import("../winapi.zig");
 
 fn rd16(address: usize) u16 {
     return @as(*align(1) const u16, @ptrFromInt(address)).*;

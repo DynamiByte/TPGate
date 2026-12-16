@@ -1,9 +1,13 @@
-// tp6 section restoration
+//! protected PE section restoration
 const std = @import("std");
 const coff = std.coff;
 const windows = std.os.windows;
-const winapi = @import("winapi.zig");
+const winapi = @import("../winapi.zig");
 const log = std.log.scoped(.tpgate);
+const compression = @import("../compression.zig");
+const recipe = @import("recipe.zig");
+const dumps = @import("../dumps.zig");
+const DWORD = windows.DWORD;
 
 const marker = "\xf5\xa8\xf3\x7a\x8f\xbc\x00\x00";
 const record_size: usize = 0x204;
@@ -16,6 +20,130 @@ fn rd16(address: usize) u16 {
 
 fn rd32(address: usize) u32 {
     return @as(*align(1) const u32, @ptrFromInt(address)).*;
+}
+
+// compressed sections
+fn dumpSection(rva: u32, output: []const u8) void {
+    var name_buffer: [32]u8 = undefined;
+    const name = std.fmt.bufPrintSentinel(&name_buffer, "section-0x{x}.bin", .{rva}, 0) catch unreachable;
+    dumps.writeFile(name, output);
+}
+
+fn decompressSection(
+    base: usize,
+    rva: u32,
+    raw_size: u32,
+    virtual_size: u32,
+    file_alignment: u32,
+    comptime dump_contents: bool,
+    chunked: bool,
+) !void {
+    const source: []const u8 = @as([*]const u8, @ptrFromInt(base + rva))[0..raw_size];
+    const allocator = std.heap.page_allocator;
+    const limit = std.mem.alignForward(usize, virtual_size, file_alignment);
+    const output = (if (chunked)
+        compression.decodeChunks(allocator, source, limit)
+    else
+        compression.decode(allocator, source, limit)) catch |err| {
+        log.err("section 0x{x} decode failed: {s}", .{ rva, @errorName(err) });
+        return err;
+    };
+    defer allocator.free(output);
+    const destination = base + rva;
+    const restored_size = @max(output.len, virtual_size);
+    var old_protect: DWORD = 0;
+    if (winapi.VirtualProtect(@ptrFromInt(destination), restored_size, winapi.PAGE_EXECUTE_READWRITE, &old_protect) == .FALSE) {
+        log.err("section 0x{x} protection failed: Win32 {d}", .{ rva, winapi.GetLastError() });
+        return error.SectionProtectionFailed;
+    }
+    const bytes = @as([*]u8, @ptrFromInt(destination))[0..restored_size];
+    @memcpy(bytes[0..output.len], output);
+    @memset(bytes[output.len..], 0);
+    var ignored: DWORD = 0;
+    if (winapi.VirtualProtect(@ptrFromInt(destination), restored_size, old_protect, &ignored) == .FALSE) {
+        log.warn("section 0x{x} protection restore failed: Win32 {d}", .{ rva, winapi.GetLastError() });
+    }
+
+    if (dump_contents) dumpSection(rva, output);
+}
+
+pub fn restoreContents(base: usize, tp6: bool, comptime dump_contents: bool, chunked_code_rva: ?u32) !?recipe.Decoded {
+    const pe = base + rd32(base + 0x3C);
+    const section_count = rd16(pe + 6);
+    const optional_size = rd16(pe + 0x14);
+    const sections: [*]align(1) const coff.SectionHeader = @ptrFromInt(pe + 0x18 + optional_size);
+
+    const file_alignment = rd32(pe + 0x3c);
+
+    for (sections[0..section_count]) |section| {
+        const virtual_size = section.virtual_size;
+        const rva = section.virtual_address;
+        const raw_size = section.size_of_raw_data;
+        if (raw_size < compression.header_size or rd32(base + rva) != 0x575757f8) continue;
+        log.debug("decompressing {s} section RVA 0x{x}", .{ std.mem.sliceTo(section.name[0..], 0), rva });
+        try decompressSection(base, rva, raw_size, virtual_size, file_alignment, dump_contents, rva == (chunked_code_rva orelse 0));
+    }
+
+    if (!tp6) return null;
+
+    log.debug("decoding embedded import table", .{});
+    var decoded = recipe.decodeFromEmbeddedTable(std.heap.page_allocator, base) catch |err| {
+        log.err("import recipe decode failed: {s}", .{@errorName(err)});
+        return err;
+    };
+    errdefer decoded.deinit(std.heap.page_allocator);
+    const recipe_wrapper_rva = decoded.wrapper_rva orelse return error.RecipeNotFound;
+
+    const entry_rva = rd32(pe + 0x28);
+    var entry_section: ?[]const u8 = null;
+    var entry_section_rva: u32 = 0;
+    for (sections[0..section_count]) |section| {
+        if (entry_rva >= section.virtual_address and
+            entry_rva < @as(u64, section.virtual_address) + section.virtual_size)
+        {
+            entry_section = @as([*]const u8, @ptrFromInt(base + section.virtual_address))[0..section.virtual_size];
+            entry_section_rva = section.virtual_address;
+            break;
+        }
+    }
+    const entry = entry_section orelse return error.EntrySectionNotFound;
+    for (sections[0..section_count]) |section| {
+        if (section.size_of_raw_data != 0 or section.virtual_size == 0 or
+            !std.mem.eql(u8, section.name[0..4], ".tp6")) continue;
+        log.debug("restoring embedded {s} section RVA 0x{x}", .{ std.mem.sliceTo(section.name[0..], 0), section.virtual_address });
+        const padded_size = std.mem.alignForward(usize, section.virtual_size, file_alignment);
+        var cursor: usize = 0;
+        var restored = false;
+        while (std.mem.indexOfPos(u8, entry, cursor, compression.magic)) |candidate| {
+            cursor = candidate + 1;
+            if (recipe_wrapper_rva == entry_section_rva + @as(u32, @intCast(candidate))) continue;
+            const output = compression.decode(std.heap.page_allocator, entry[candidate..], padded_size) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                continue;
+            };
+            defer std.heap.page_allocator.free(output);
+            if (output.len != padded_size) continue;
+            var old_protect: DWORD = 0;
+            const destination: [*]u8 = @ptrFromInt(base + section.virtual_address);
+            if (winapi.VirtualProtect(destination, output.len, winapi.PAGE_READWRITE, &old_protect) == .FALSE) {
+                log.err("TP6 section 0x{x} protection failed: Win32 {d}", .{ section.virtual_address, winapi.GetLastError() });
+                return error.SectionProtectionFailed;
+            }
+            @memcpy(destination[0..output.len], output);
+            var ignored: DWORD = 0;
+            if (winapi.VirtualProtect(destination, output.len, old_protect, &ignored) == .FALSE) {
+                log.warn("TP6 section 0x{x} protection restore failed: Win32 {d}", .{ section.virtual_address, winapi.GetLastError() });
+            }
+            if (dump_contents) dumpSection(section.virtual_address, output);
+            restored = true;
+            break;
+        }
+        if (!restored) {
+            log.err("TP6 section 0x{x} payload not found", .{section.virtual_address});
+            return error.SectionPayloadNotFound;
+        }
+    }
+    return decoded;
 }
 
 // tp6 section-record lanes 5..14
@@ -55,7 +183,7 @@ fn protection(flags: u32) windows.DWORD {
     return if (read) 0x02 else 0x01;
 }
 
-pub fn restore(base: usize) !void {
+pub fn restoreTp6Headers(base: usize) !void {
     if (rd16(base) != 0x5a4d) return error.InvalidTp6Image;
     const pe = base + rd32(base + 0x3c);
     if (rd32(pe) != 0x00004550) return error.InvalidTp6Image;

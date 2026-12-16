@@ -1,9 +1,9 @@
-// original shell fragment data
+//! original shell fragment data
 const std = @import("std");
 const windows = std.os.windows;
 const log = std.log.scoped(.tpgate);
-const compression = @import("compression.zig");
-const winapi = @import("winapi.zig");
+const compression = @import("../compression.zig");
+const winapi = @import("../winapi.zig");
 
 fn readAt(file: windows.HANDLE, offset: usize, bytes: []u8) !void {
     if (offset > std.math.maxInt(i64) or bytes.len > std.math.maxInt(u32)) return error.InvalidShellFile;

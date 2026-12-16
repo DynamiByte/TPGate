@@ -1,4 +1,4 @@
-// import recipe block decoder
+//! import recipe block decoder
 
 const std = @import("std");
 

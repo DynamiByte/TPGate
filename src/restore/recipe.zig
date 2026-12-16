@@ -1,9 +1,9 @@
-// static import recipe
+//! static import recipe
 
 const std = @import("std");
 const coff = std.coff;
 const decoder = @import("decoder.zig");
-const compression = @import("compression.zig");
+const compression = @import("../compression.zig");
 
 const import_ordinal_flag: u64 = @as(u64, 1) << 63;
 const wrapper_magic = "WWWT";
