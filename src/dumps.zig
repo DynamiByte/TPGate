@@ -1,9 +1,8 @@
-// reconstruction dump files
+//! runtime dump output
+
 const std = @import("std");
 const log = std.log.scoped(.tpgate);
 const winapi = @import("winapi.zig");
-
-const HANDLE = ?*anyopaque;
 
 pub const Import = struct {
     module_hash: u64,

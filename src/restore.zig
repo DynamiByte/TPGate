@@ -7,12 +7,13 @@ const DWORD = windows.DWORD;
 const log = std.log.scoped(.tpgate);
 
 const hooks = @import("hooks.zig");
-const recipe = @import("restore/recipe.zig");
-const protection = @import("restore/protection.zig");
+const recipe = @import("protection/recipe.zig");
+const protection = @import("protection/mode.zig");
 const section_restore = @import("restore/sections.zig");
+const protected_code = @import("protection/code.zig");
 const code_restore = @import("restore/code.zig");
 const import_restore = @import("restore/imports.zig");
-const compression = @import("compression.zig");
+const compression = @import("decompression.zig");
 
 const winapi = @import("winapi.zig");
 const HMODULE = winapi.HMODULE;
@@ -114,7 +115,7 @@ pub fn apply(
         .tp6 = mode == .tp6,
     });
 
-    const code = code_restore.findProtectedCode(base) orelse return error.ProtectedCodeNotFound;
+    const code = protected_code.findProtectedCode(base) orelse return error.ProtectedCodeNotFound;
     log.debug("protected code RVA 0x{x}, size 0x{x}", .{ code.rva, code.virtual_size });
     var tp6_recipe: ?recipe.Decoded = null;
     defer if (tp6_recipe) |*decoded| decoded.deinit(std.heap.page_allocator);
@@ -133,8 +134,8 @@ pub fn apply(
         }
         try import_restore.restoreImports(base, mode, options.dump.imports, tp6_recipe);
         break :blk switch (mode) {
-            .ace, .std => code_restore.findOriginalEntry(base, code),
-            .tp6 => code_restore.findTp6Entry(base, code),
+            .ace, .std => protected_code.findOriginalEntry(base, code),
+            .tp6 => protected_code.findTp6Entry(base, code),
         } orelse return error.OriginalEntryNotFound;
     };
     log.debug("original entry RVA 0x{x}", .{original_entry});
@@ -166,7 +167,10 @@ fn logSections(base: usize) void {
 test {
     _ = @import("restore/code.zig");
     _ = @import("restore/sections.zig");
-    _ = @import("restore/recipe.zig");
-    _ = @import("restore/decoder.zig");
-    _ = @import("restore/protection.zig");
+    _ = @import("protection/code.zig");
+    _ = @import("protection/imports.zig");
+    _ = @import("protection/tp6_headers.zig");
+    _ = @import("protection/recipe.zig");
+    _ = @import("protection/decoder.zig");
+    _ = @import("protection/mode.zig");
 }

@@ -1,8 +1,9 @@
-//! original shell fragment data
+//! TPShell fragment data extraction
+
 const std = @import("std");
 const windows = std.os.windows;
 const log = std.log.scoped(.tpgate);
-const compression = @import("../compression.zig");
+const compression = @import("../decompression.zig");
 const winapi = @import("../winapi.zig");
 
 fn readAt(file: windows.HANDLE, offset: usize, bytes: []u8) !void {

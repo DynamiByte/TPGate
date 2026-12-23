@@ -1,4 +1,5 @@
-// executable memory patches
+//! executable memory patches
+
 const std = @import("std");
 const windows = std.os.windows;
 const log = std.log.scoped(.tpgate);

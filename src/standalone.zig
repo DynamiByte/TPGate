@@ -1,4 +1,5 @@
-// tpshell entry bootstrap
+//! standalone DLL entry point
+
 const std = @import("std");
 const log = std.log.scoped(.tpgate);
 const windows = std.os.windows;
@@ -13,7 +14,7 @@ pub const std_options: std.Options = .{
 };
 
 const shell = tpgate.Shell(.{
-    .tp_shell_dummy_export_name = "TpShellEntry", // see `tpgate.def`
+    .tp_shell_dummy_export_name = "TpShellEntry", // see `resources/tpgate.def`
     .restore = .{
         .dump = .{
             .text = build_options.dump_text,

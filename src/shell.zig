@@ -1,3 +1,5 @@
+//! embeddable Shell API and bootstrap
+
 const std = @import("std");
 const windows = std.os.windows;
 const assert = std.debug.assert;

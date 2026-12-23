@@ -1,4 +1,5 @@
-// tpshell raw lzma wrappers
+//! TPShell raw LZMA wrapper decoder
+
 const std = @import("std");
 
 pub const magic = "\xf8WWWT";

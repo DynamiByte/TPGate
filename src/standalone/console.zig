@@ -1,4 +1,4 @@
-// console and standard handles
+//! console and standard handles
 
 const std = @import("std");
 const windows = std.os.windows;
@@ -79,7 +79,7 @@ pub fn waitAfterFailure() void {
     Sleep(1000);
 }
 
-// reconstruction output
+// standard handle muting
 pub const MutedOutput = struct {
     output: ?HANDLE,
     error_output: ?HANDLE,

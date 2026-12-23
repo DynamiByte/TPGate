@@ -1,4 +1,5 @@
 //! protection family detection
+
 const std = @import("std");
 const coff = std.coff;
 

@@ -1,4 +1,5 @@
 //! library loader hooks
+
 const std = @import("std");
 const windows = std.os.windows;
 const HANDLE = windows.HANDLE;
@@ -108,7 +109,7 @@ fn isSystemLoader(module: HMODULE) bool {
     return std.mem.indexOfScalar(?HMODULE, &loader_modules, module) != null;
 }
 
-// resolved import slots
+// loaded module patching
 fn patch(module_maybe: ?HMODULE) !void {
     const module = module_maybe orelse return;
     if (module == self or isSystemLoader(module)) return;

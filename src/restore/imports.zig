@@ -1,4 +1,5 @@
-//! protected import reconstruction
+//! loaded module import resolution and slot patching
+
 const std = @import("std");
 const coff = std.coff;
 const DWORD = std.os.windows.DWORD;
@@ -6,17 +7,10 @@ const log = std.log.scoped(.tpgate);
 const winapi = @import("../winapi.zig");
 const HMODULE = winapi.HMODULE;
 const hooks = @import("../hooks.zig");
-const recipe = @import("recipe.zig");
 const dumps = @import("../dumps.zig");
-const Mode = @import("protection.zig").Mode;
-
-const ProtectedImports = struct {
-    section_rva: u32,
-    section_size: u32,
-    table_end_rva: u32,
-    pointer_slots: usize,
-    ordinal_slots: usize,
-};
+const recipe = @import("../protection/recipe.zig");
+const Mode = @import("../protection/mode.zig").Mode;
+const protected_imports = @import("../protection/imports.zig");
 
 const ModuleCache = struct {
     metadata: u64,
@@ -39,106 +33,6 @@ fn rd16(address: usize) u16 {
 
 fn rd32(address: usize) u32 {
     return @as(*align(1) const u32, @ptrFromInt(address)).*;
-}
-
-fn rd64(address: usize) u64 {
-    return @as(*align(1) const u64, @ptrFromInt(address)).*;
-}
-
-// protected imports
-fn isImportOrdinal(value: u64) bool {
-    return value & winapi.IMPORT_ORDINAL_FLAG != 0 and value & ~winapi.IMPORT_ORDINAL_FLAG <= 0xFFFF;
-}
-
-fn isImportRecordPointer(value: u64, section_rva: u32, section_size: u32) bool {
-    const section_end = @as(u64, section_rva) + section_size;
-    return value >= section_rva and value < section_end;
-}
-
-fn importSectionScore(base: usize, section_rva: u32, section_size: u32) usize {
-    const slot_count = @min(@as(usize, section_size) / 8, winapi.IMPORT_SCORE_SLOTS);
-    var score: usize = 0;
-    var slot: usize = 0;
-    while (slot < slot_count) : (slot += 1) {
-        const value = rd64(base + section_rva + slot * 8);
-        if (isImportRecordPointer(value, section_rva, section_size) or isImportOrdinal(value)) {
-            score += 1;
-        }
-    }
-    return score;
-}
-
-fn findProtectedImports(base: usize) ?ProtectedImports {
-    const pe = base + rd32(base + 0x3C);
-    const image_size = rd32(pe + 0x50);
-    const section_count = rd16(pe + 6);
-    const optional_size = rd16(pe + 0x14);
-    const sections: [*]align(1) const coff.SectionHeader = @ptrFromInt(pe + 0x18 + optional_size);
-
-    var best_rva: u32 = 0;
-    var best_size: u32 = 0;
-    var best_score: usize = 0;
-    for (sections[0..section_count]) |section| {
-        const rva = section.virtual_address;
-        if (rva >= image_size) continue;
-        const virtual_size = section.virtual_size;
-        const raw_size = section.size_of_raw_data;
-        const declared_size = @max(virtual_size, raw_size);
-        const size = @min(declared_size, image_size - rva);
-        if (size < 32 * 8) continue;
-        const score = importSectionScore(base, rva, size);
-        if (score > best_score) {
-            best_rva = rva;
-            best_size = size;
-            best_score = score;
-        }
-    }
-    if (best_score < 32) return null;
-
-    var pointer_slots: usize = 0;
-    var ordinal_slots: usize = 0;
-    var invalid_run: usize = 0;
-    var table_slots: usize = 0;
-    const slot_count = @as(usize, best_size) / 8;
-    var slot: usize = 0;
-    while (slot < slot_count) : (slot += 1) {
-        const value = rd64(base + best_rva + slot * 8);
-        const is_pointer = isImportRecordPointer(value, best_rva, best_size);
-        const is_ordinal = isImportOrdinal(value);
-        if (is_pointer) {
-            pointer_slots += 1;
-        } else if (is_ordinal) {
-            ordinal_slots += 1;
-        }
-
-        if (is_pointer or is_ordinal) {
-            invalid_run = 0;
-            table_slots = slot + 1;
-        } else {
-            invalid_run += 1;
-            if (pointer_slots >= 32 and invalid_run >= winapi.IMPORT_INVALID_RUN_LIMIT) break;
-        }
-    }
-    if (pointer_slots < 32) return null;
-
-    return .{
-        .section_rva = best_rva,
-        .section_size = best_size,
-        .table_end_rva = best_rva + @as(u32, @intCast(table_slots * 8)),
-        .pointer_slots = pointer_slots,
-        .ordinal_slots = ordinal_slots,
-    };
-}
-
-// import lookup
-fn combinedHashAscii(name: []const u8) u64 {
-    var fnv: u32 = 0x811c9dc5;
-    var polynomial: u32 = 0;
-    for (name) |byte| {
-        fnv = fnv *% 0x01000193 ^ byte;
-        polynomial = polynomial *% 131 +% byte;
-    }
-    return @as(u64, fnv) << 32 | polynomial;
 }
 
 fn combinedHashWideLower(name: []const u16) ?u64 {
@@ -370,24 +264,24 @@ const NamedImport = struct {
 
 fn resolveNamed(cache: *ExportCache, allocator: std.mem.Allocator, wanted_hash: u64) !?NamedImport {
     const module = cache.module;
-    if (wanted_hash == combinedHashAscii("LoadLibraryA"))
+    if (wanted_hash == protected_imports.combinedHashAscii("LoadLibraryA"))
         return .{ .name = "LoadLibraryA", .ptr = &hooks.loadLibraryA };
 
-    if (wanted_hash == combinedHashAscii("LoadLibraryW")) return .{ .name = "LoadLibraryW", .ptr = &hooks.loadLibraryW };
-    if (wanted_hash == combinedHashAscii("LoadLibraryExA")) return .{ .name = "LoadLibraryExA", .ptr = &hooks.loadLibraryExA };
-    if (wanted_hash == combinedHashAscii("LoadLibraryExW")) return .{ .name = "LoadLibraryExW", .ptr = &hooks.loadLibraryExW };
-    if (wanted_hash == combinedHashAscii("GetProcAddress")) return .{ .name = "GetProcAddress", .ptr = &hooks.getProcAddress };
-    if (wanted_hash == combinedHashAscii("FreeLibrary")) return .{ .name = "FreeLibrary", .ptr = &hooks.freeLibrary };
-    if (wanted_hash == combinedHashAscii("??4?$_Iosb@H@std@@QEAAAEAV01@$$QEAV01@@Z")) return .{ .name = "??4?$_Iosb@H@std@@QEAAAEAV01@$$QEAV01@@Z", .ptr = &iosbAssignIdentity };
-    if (wanted_hash == combinedHashAscii("NtdllDefWindowProc_A")) {
+    if (wanted_hash == protected_imports.combinedHashAscii("LoadLibraryW")) return .{ .name = "LoadLibraryW", .ptr = &hooks.loadLibraryW };
+    if (wanted_hash == protected_imports.combinedHashAscii("LoadLibraryExA")) return .{ .name = "LoadLibraryExA", .ptr = &hooks.loadLibraryExA };
+    if (wanted_hash == protected_imports.combinedHashAscii("LoadLibraryExW")) return .{ .name = "LoadLibraryExW", .ptr = &hooks.loadLibraryExW };
+    if (wanted_hash == protected_imports.combinedHashAscii("GetProcAddress")) return .{ .name = "GetProcAddress", .ptr = &hooks.getProcAddress };
+    if (wanted_hash == protected_imports.combinedHashAscii("FreeLibrary")) return .{ .name = "FreeLibrary", .ptr = &hooks.freeLibrary };
+    if (wanted_hash == protected_imports.combinedHashAscii("??4?$_Iosb@H@std@@QEAAAEAV01@$$QEAV01@@Z")) return .{ .name = "??4?$_Iosb@H@std@@QEAAAEAV01@$$QEAV01@@Z", .ptr = &iosbAssignIdentity };
+    if (wanted_hash == protected_imports.combinedHashAscii("NtdllDefWindowProc_A")) {
         const user32 = winapi.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("user32.dll")) orelse return null;
         return .{ .name = "NtdllDefWindowProc_A", .ptr = winapi.GetProcAddress(user32, "DefWindowProcA") };
     }
-    if (wanted_hash == combinedHashAscii("NtdllDefWindowProc_W")) {
+    if (wanted_hash == protected_imports.combinedHashAscii("NtdllDefWindowProc_W")) {
         const user32 = winapi.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("user32.dll")) orelse return null;
         return .{ .name = "NtdllDefWindowProc_W", .ptr = winapi.GetProcAddress(user32, "DefWindowProcW") };
     }
-    if (wanted_hash == combinedHashAscii("RtlGetCurrentProcessorNumber")) {
+    if (wanted_hash == protected_imports.combinedHashAscii("RtlGetCurrentProcessorNumber")) {
         const ntdll = winapi.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("ntdll.dll")) orelse return null;
         return .{ .name = "RtlGetCurrentProcessorNumber", .ptr = winapi.GetProcAddress(ntdll, "NtGetCurrentProcessorNumber") };
     }
@@ -434,7 +328,7 @@ fn findExportName(cache: *ExportCache, allocator: std.mem.Allocator, wanted_hash
         const maximum = @min(@as(usize, cache.image_size - name_rva), 4096);
         const bytes: [*]const u8 = @ptrFromInt(module_base + name_rva);
         const length = std.mem.indexOfScalar(u8, bytes[0..maximum], 0) orelse continue;
-        const hash = combinedHashAscii(bytes[0..length]);
+        const hash = protected_imports.combinedHashAscii(bytes[0..length]);
         const entry = try cache.names.getOrPut(allocator, hash);
         if (!entry.found_existing) entry.value_ptr.* = @ptrCast(bytes);
         if (hash != wanted_hash) continue;
@@ -462,7 +356,7 @@ pub fn restoreImports(base: usize, mode: Mode, comptime dump: bool, tp6_recipe: 
     const allocator = std.heap.page_allocator;
     var decoded = if (tp6_recipe) |prepared| prepared else switch (mode) {
         .ace, .std => blk: {
-            const layout = findProtectedImports(base) orelse return error.ImportTableNotFound;
+            const layout = protected_imports.findProtectedImports(base) orelse return error.ImportTableNotFound;
             log.debug("import table RVA 0x{x}, {d} slots", .{ layout.section_rva, layout.pointer_slots + layout.ordinal_slots });
             break :blk recipe.decode(
                 allocator,

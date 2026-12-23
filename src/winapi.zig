@@ -1,4 +1,4 @@
-//! Winapi imports, mostly from kernel32.dll
+//! Windows API declarations
 
 const std = @import("std");
 const w = std.os.windows;
@@ -52,9 +52,6 @@ pub const PAGE_READWRITE: w.DWORD = 0x04;
 pub const FILE_ATTRIBUTE_DIRECTORY: w.DWORD = 0x10;
 pub const DONT_RESOLVE_DLL_REFERENCES: w.DWORD = 0x00000001;
 pub const INVALID_HANDLE_VALUE: usize = std.math.maxInt(usize);
-pub const IMPORT_ORDINAL_FLAG: u64 = @as(u64, 1) << 63;
-pub const IMPORT_INVALID_RUN_LIMIT: usize = 64;
-pub const IMPORT_SCORE_SLOTS: usize = 2048;
 
 pub const GENERIC_WRITE = 0x40000000;
 pub const GENERIC_READ = 0x80000000;

@@ -39,7 +39,7 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "console", console);
 
     const tpgate = b.addModule("tpgate", .{
-        .root_source_file = b.path("src/tpgate.zig"),
+        .root_source_file = b.path("src/shell.zig"),
         .target = target,
         .optimize = optimize,
     });
@@ -47,7 +47,7 @@ pub fn build(b: *std.Build) void {
     const standalone = b.addLibrary(.{
         .name = "tpgate",
         .linkage = .dynamic,
-        .win32_module_definition = b.path("tpgate.def"),
+        .win32_module_definition = b.path("resources/tpgate.def"),
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/standalone.zig"),
             .target = target,
@@ -60,15 +60,28 @@ pub fn build(b: *std.Build) void {
     standalone.root_module.addOptions("build_options", options);
     b.installArtifact(standalone);
 
+    const exports = b.createModule(.{ .root_source_file = b.path("resources/exports.bin") });
+    const unpacker = b.addExecutable(.{
+        .name = "tpshuck",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/unpack.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSmall,
+        }),
+    });
+    unpacker.root_module.addImport("exports", exports);
+    b.installArtifact(unpacker);
+
     const test_step = b.step("test", "Run native tests");
-    inline for (.{ "dumps", "restore", "hooks", "compression" }) |name| {
+    inline for (.{ "src/dumps.zig", "src/restore.zig", "src/hooks.zig", "src/protection/fragments.zig", "src/decompression.zig", "src/unpack.zig" }) |path| {
         const module = b.createModule(.{
-            .root_source_file = b.path("src/" ++ name ++ ".zig"),
+            .root_source_file = b.path(path),
             .target = b.graph.host,
             .optimize = .Debug,
         });
         module.addOptions("build_options", options);
-        const tests = b.addTest(.{ .name = name, .root_module = module });
+        if (std.mem.eql(u8, path, "src/unpack.zig")) module.addImport("exports", exports);
+        const tests = b.addTest(.{ .name = std.fs.path.stem(path), .root_module = module });
         test_step.dependOn(&b.addRunArtifact(tests).step);
     }
 }

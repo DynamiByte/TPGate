@@ -1,5 +1,6 @@
 /*
 
+!/resources/
 !/src/
 
 !/.gitignore
@@ -9,4 +10,3 @@
 !/LICENSE.txt
 !/README.md
 !/TESTED.md
-!/tpgate.def
