@@ -23,6 +23,16 @@ const ModuleCache = struct {
     module: HMODULE,
 };
 
+const ExportCache = struct {
+    module: HMODULE,
+    names: std.AutoHashMapUnmanaged(u64, [*:0]const u8) = .empty,
+    image_size: u32 = 0,
+    names_rva: u32 = 0,
+    name_count: usize = 0,
+    next_index: usize = 0,
+    initialized: bool = false,
+};
+
 fn rd16(address: usize) u16 {
     return @as(*align(1) const u16, @ptrFromInt(address)).*;
 }
@@ -358,7 +368,8 @@ const NamedImport = struct {
     ptr: ?*const anyopaque,
 };
 
-fn resolveNamed(module: HMODULE, wanted_hash: u64) ?NamedImport {
+fn resolveNamed(cache: *ExportCache, allocator: std.mem.Allocator, wanted_hash: u64) !?NamedImport {
+    const module = cache.module;
     if (wanted_hash == combinedHashAscii("LoadLibraryA"))
         return .{ .name = "LoadLibraryA", .ptr = &hooks.loadLibraryA };
 
@@ -381,32 +392,54 @@ fn resolveNamed(module: HMODULE, wanted_hash: u64) ?NamedImport {
         return .{ .name = "RtlGetCurrentProcessorNumber", .ptr = winapi.GetProcAddress(ntdll, "NtGetCurrentProcessorNumber") };
     }
 
-    const module_base = @intFromPtr(module);
-    if (module_base == 0 or rd16(module_base) != 0x5a4d) return null;
-    const pe = module_base + rd32(module_base + 0x3c);
-    if (rd32(pe) != 0x00004550) return null;
-    const optional = pe + 0x18;
-    const magic = rd16(optional);
-    const export_directory_offset: usize = if (magic == 0x20b) 0x70 else if (magic == 0x10b) 0x60 else return null;
-    const image_size = rd32(optional + 0x38);
-    const export_rva = rd32(optional + export_directory_offset);
-    const export_size = rd32(optional + export_directory_offset + 4);
-    if (!rangeInImage(export_rva, @max(@as(usize, export_size), 40), image_size)) return null;
+    const name = (try findExportName(cache, allocator, wanted_hash)) orelse return null;
+    return .{ .name = name, .ptr = winapi.GetProcAddress(module, name) };
+}
 
-    const exports = module_base + export_rva;
-    const name_count = rd32(exports + 24);
-    const names_rva = rd32(exports + 32);
-    if (name_count > 1 << 20 or
-        !rangeInImage(names_rva, @as(usize, name_count) * 4, image_size)) return null;
-    for (0..name_count) |index| {
-        const name_rva = rd32(module_base + names_rva + index * 4);
-        if (!rangeInImage(name_rva, 1, image_size)) continue;
-        const maximum = @min(@as(usize, image_size - name_rva), 4096);
+fn findExportName(cache: *ExportCache, allocator: std.mem.Allocator, wanted_hash: u64) !?[*:0]const u8 {
+    const module = cache.module;
+    if (cache.names.get(wanted_hash)) |name| {
+        return name;
+    }
+
+    const module_base = @intFromPtr(module);
+    if (!cache.initialized) {
+        cache.initialized = true;
+        if (module_base == 0 or rd16(module_base) != 0x5a4d) return null;
+        const pe = module_base + rd32(module_base + 0x3c);
+        if (rd32(pe) != 0x00004550) return null;
+        const optional = pe + 0x18;
+        const magic = rd16(optional);
+        const export_directory_offset: usize = if (magic == 0x20b) 0x70 else if (magic == 0x10b) 0x60 else return null;
+        const image_size = rd32(optional + 0x38);
+        const export_rva = rd32(optional + export_directory_offset);
+        const export_size = rd32(optional + export_directory_offset + 4);
+        if (!rangeInImage(export_rva, @max(@as(usize, export_size), 40), image_size)) return null;
+
+        const exports = module_base + export_rva;
+        const name_count = rd32(exports + 24);
+        const names_rva = rd32(exports + 32);
+        if (name_count > 1 << 20 or
+            !rangeInImage(names_rva, @as(usize, name_count) * 4, image_size)) return null;
+        cache.image_size = image_size;
+        cache.name_count = name_count;
+        cache.names_rva = names_rva;
+    }
+
+    while (cache.next_index < cache.name_count) {
+        const index = cache.next_index;
+        cache.next_index += 1;
+        const name_rva = rd32(module_base + cache.names_rva + index * 4);
+        if (!rangeInImage(name_rva, 1, cache.image_size)) continue;
+        const maximum = @min(@as(usize, cache.image_size - name_rva), 4096);
         const bytes: [*]const u8 = @ptrFromInt(module_base + name_rva);
         const length = std.mem.indexOfScalar(u8, bytes[0..maximum], 0) orelse continue;
-        if (combinedHashAscii(bytes[0..length]) != wanted_hash) continue;
-        const name: [*:0]const u8 = @ptrCast(bytes);
-        return .{ .name = name, .ptr = winapi.GetProcAddress(module, name) };
+        const hash = combinedHashAscii(bytes[0..length]);
+        const entry = try cache.names.getOrPut(allocator, hash);
+        if (!entry.found_existing) entry.value_ptr.* = @ptrCast(bytes);
+        if (hash != wanted_hash) continue;
+        const name = entry.value_ptr.*;
+        return name;
     }
     return null;
 }
@@ -472,6 +505,13 @@ pub fn restoreImports(base: usize, mode: Mode, comptime dump: bool, tp6_recipe: 
     defer allocator.free(cache);
     var cache_count: usize = 0;
 
+    const export_cache = try allocator.alloc(ExportCache, decoded.module_runs);
+    var export_cache_count: usize = 0;
+    defer {
+        for (export_cache[0..export_cache_count]) |*entry| entry.names.deinit(allocator);
+        allocator.free(export_cache);
+    }
+
     for (decoded.records, 0..) |record, index| {
         const module: HMODULE = module: {
             for (cache[0..cache_count]) |cached| {
@@ -507,7 +547,15 @@ pub fn restoreImports(base: usize, mode: Mode, comptime dump: bool, tp6_recipe: 
                 return error.ImportOrdinalNotFound;
             };
         } else {
-            const named = resolveNamed(module, record.name_hash) orelse {
+            const exports: *ExportCache = exports: {
+                for (export_cache[0..export_cache_count]) |*entry| {
+                    if (entry.module == module) break :exports entry;
+                }
+                export_cache[export_cache_count] = .{ .module = module };
+                export_cache_count += 1;
+                break :exports &export_cache[export_cache_count - 1];
+            };
+            const named = (try resolveNamed(exports, allocator, record.name_hash)) orelse {
                 log.err("import name hash 0x{x} missing in module 0x{x} at slot 0x{x}", .{ record.name_hash, record.module_hash, record.slot_rva });
                 return error.ImportNameNotFound;
             };
