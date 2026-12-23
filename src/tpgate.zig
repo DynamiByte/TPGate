@@ -12,6 +12,7 @@ var self_module: windows.HINSTANCE = undefined;
 pub const ShellOptions = struct {
     /// This symbol must be also exported as ordinal 1.
     tp_shell_dummy_export_name: []const u8,
+    mode: ?Mode = null,
     restore: restore.Options,
     /// Called right before starting the restoration of application modules.
     ///
@@ -25,6 +26,8 @@ pub const ShellOptions = struct {
     on_restore_complete: ?fn () bool = null,
     /// Called if the executable restoration has failed.
     on_restore_failed: ?fn (RestoreError) void = null,
+
+    pub const Mode = enum { ace, std, tp6 };
 };
 
 var not_initialized: std.atomic.Value(bool) = .init(true);
@@ -50,13 +53,18 @@ pub fn Shell(comptime options: ShellOptions) type {
             assert(not_initialized.swap(false, .monotonic));
             self_module = init_options.self_module;
 
-            const family = restore.protectionFamily();
-            log.info("executable protection family: {s}", .{@tagName(family)});
+            if (options.mode == null) {
+                const family = restore.protectionFamily();
+                log.info("executable protection family: {s}", .{@tagName(family)});
+            }
             try restore.disableTlsCallbacks();
             protected_entry = try restore.protectedEntry();
 
-            const selected_mode = restore.protectionMode() orelse return error.UnsupportedProtectionFamily;
-            const bootstrap_fn_ptr: *const anyopaque = switch (selected_mode) {
+            const bootstrap_fn_ptr: *const anyopaque = if (options.mode) |mode| switch (mode) {
+                .ace => &bootstrapAce,
+                .std => &bootstrapStd,
+                .tp6 => &bootstrapTp6,
+            } else switch (restore.protectionMode() orelse return error.UnsupportedProtectionFamily) {
                 .ace => &bootstrapAce,
                 .std => &bootstrapStd,
                 .tp6 => &bootstrapTp6,
