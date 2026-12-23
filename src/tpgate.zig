@@ -53,8 +53,8 @@ pub fn Shell(comptime options: ShellOptions) type {
             assert(not_initialized.swap(false, .monotonic));
             self_module = init_options.self_module;
 
+            const family = if (options.mode == null) restore.protectionFamily() else .unknown;
             if (options.mode == null) {
-                const family = restore.protectionFamily();
                 log.info("executable protection family: {s}", .{@tagName(family)});
             }
             try restore.disableTlsCallbacks();
@@ -64,14 +64,14 @@ pub fn Shell(comptime options: ShellOptions) type {
                 .ace => &bootstrapAce,
                 .std => &bootstrapStd,
                 .tp6 => &bootstrapTp6,
-            } else switch (restore.protectionMode() orelse return error.UnsupportedProtectionFamily) {
+            } else switch (family) {
                 .ace => &bootstrapAce,
-                .std => &bootstrapStd,
+                .standard => &bootstrapStd,
                 .tp6 => &bootstrapTp6,
+                .unknown => return error.UnsupportedProtectionFamily,
             };
 
-            const entry_point_ptr = try restore.protectedEntry();
-            try interceptor.replace(entry_point_ptr, bootstrap_fn_ptr);
+            try interceptor.replace(protected_entry, bootstrap_fn_ptr);
         }
 
         fn bootstrapAce() callconv(.winapi) windows.DWORD {
