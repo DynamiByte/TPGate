@@ -33,13 +33,13 @@ fn rd64(address: usize) u64 {
 }
 
 pub const Options = struct {
-    blocked_libraries: []const []const u8,
+    blocked_libraries: []const []const u8 = &.{},
     import_override: ?import_restore.ImportOverride = null,
     dump: struct {
-        text: bool,
-        sections: bool,
-        imports: bool,
-    },
+        text: bool = false,
+        sections: bool = false,
+        imports: bool = false,
+    } = .{},
 };
 
 pub fn protectionFamily() protection.Family {

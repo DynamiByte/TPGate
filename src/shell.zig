@@ -17,7 +17,7 @@ pub const ShellOptions = struct {
     /// This symbol must be also exported as ordinal 1.
     tp_shell_dummy_export_name: []const u8,
     mode: ?Mode = null,
-    restore: restore.Options,
+    restore: restore.Options = .{},
     /// Called right before starting the restoration of application modules.
     ///
     /// If `false` is returned, it's treated as a failure condition
