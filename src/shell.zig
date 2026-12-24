@@ -8,6 +8,8 @@ const log = std.log.scoped(.tpgate);
 const interceptor = @import("interceptor.zig");
 const restore = @import("restore.zig");
 
+pub const ResolvedImport = @import("restore/imports.zig").ResolvedImport;
+
 var protected_entry: usize = 0;
 var self_module: windows.HINSTANCE = undefined;
 

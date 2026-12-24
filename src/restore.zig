@@ -34,6 +34,7 @@ fn rd64(address: usize) u64 {
 
 pub const Options = struct {
     blocked_libraries: []const []const u8,
+    import_override: ?import_restore.ImportOverride = null,
     dump: struct {
         text: bool,
         sections: bool,
@@ -132,7 +133,7 @@ pub fn apply(
             try code_restore.decryptText(base, code, preserved_address, preserved_size, mode, options.dump.text);
             tp6_recipe = try section_restore.restoreContents(base, mode == .tp6, options.dump.sections, null);
         }
-        try import_restore.restoreImports(base, mode, options.dump.imports, tp6_recipe);
+        try import_restore.restoreImports(base, mode, options.dump.imports, options.import_override, tp6_recipe);
         break :blk switch (mode) {
             .ace, .std => protected_code.findOriginalEntry(base, code),
             .tp6 => protected_code.findTp6Entry(base, code),

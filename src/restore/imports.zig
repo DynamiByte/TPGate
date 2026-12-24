@@ -12,6 +12,20 @@ const recipe = @import("../protection/recipe.zig");
 const Mode = @import("../protection/mode.zig").Mode;
 const protected_imports = @import("../protection/imports.zig");
 
+pub const Symbol = union(enum) {
+    name: [*:0]const u8,
+    ordinal: u32,
+};
+
+pub const ResolvedImport = struct {
+    module: HMODULE,
+    symbol: Symbol,
+    address: *const anyopaque,
+};
+
+/// return null to keep resolved address
+pub const ImportOverride = *const fn (ResolvedImport) ?*const anyopaque;
+
 const ModuleCache = struct {
     metadata: u64,
     module: HMODULE,
@@ -352,7 +366,13 @@ fn writeImport(base: usize, target_rva: u32, address: usize) !void {
     }
 }
 
-pub fn restoreImports(base: usize, mode: Mode, comptime dump: bool, tp6_recipe: ?recipe.Decoded) !void {
+pub fn restoreImports(
+    base: usize,
+    mode: Mode,
+    comptime dump: bool,
+    comptime import_override: ?ImportOverride,
+    tp6_recipe: ?recipe.Decoded,
+) !void {
     const allocator = std.heap.page_allocator;
     var decoded = if (tp6_recipe) |prepared| prepared else switch (mode) {
         .ace, .std => blk: {
@@ -435,11 +455,13 @@ pub fn restoreImports(base: usize, mode: Mode, comptime dump: bool, tp6_recipe: 
         };
 
         var address: *const anyopaque = undefined;
+        var symbol: Symbol = undefined;
         if (record.ordinal != 0) {
             address = winapi.GetProcAddress(module, @ptrFromInt(@as(usize, record.ordinal))) orelse {
                 log.err("import ordinal {d} missing in module 0x{x} at slot 0x{x}", .{ record.ordinal, record.module_hash, record.slot_rva });
                 return error.ImportOrdinalNotFound;
             };
+            symbol = .{ .ordinal = record.ordinal };
         } else {
             const exports: *ExportCache = exports: {
                 for (export_cache[0..export_cache_count]) |*entry| {
@@ -458,6 +480,10 @@ pub fn restoreImports(base: usize, mode: Mode, comptime dump: bool, tp6_recipe: 
                 log.err("import {s} has no address at slot 0x{x}", .{ std.mem.span(named.name), record.slot_rva });
                 return error.ImportAddressNotFound;
             };
+            symbol = .{ .name = named.name };
+        }
+        if (import_override) |override| {
+            address = override(.{ .module = module, .symbol = symbol, .address = address }) orelse address;
         }
         try writeImport(base, record.slot_rva, @intFromPtr(address));
         if (dump_records) |records| records[index].address = @intFromPtr(address);
