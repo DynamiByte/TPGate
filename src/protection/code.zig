@@ -381,9 +381,64 @@ fn isCodeTarget(target: ?u32, code: ProtectedCode) bool {
     return rva >= code.rva and rva < @as(u64, code.rva) + code.virtual_size;
 }
 
+fn securityCookieRva(base: usize) ?u32 {
+    const pe = base + rd32(base + 0x3c);
+    const optional = pe + 0x18;
+    const image_size = rd32(optional + 0x38);
+    const config_rva = rd32(optional + 0x70 + 10 * 8);
+    const config_size = rd32(optional + 0x70 + 10 * 8 + 4);
+    if (config_size < 0x60 or !rangeInImage(config_rva, 0x60, image_size)) return null;
+
+    const cookie_va = rd64(base + config_rva + 0x58);
+    // loaded images relocate this VA, while mapped files retain preferred image base
+    for ([_]u64{ @intCast(base), rd64(optional + 0x18) }) |image_base| {
+        if (cookie_va >= image_base and cookie_va - image_base < image_size and
+            rangeInImage(@intCast(cookie_va - image_base), 8, image_size))
+            return @intCast(cookie_va - image_base);
+    }
+    return null;
+}
+
+fn callsCookieInitializer(base: usize, code: ProtectedCode, target: u32, cookie_rva: u32, exception_rva: u32, exception_count: usize) bool {
+    var first: usize = 0;
+    var end: usize = exception_count;
+    while (first < end) {
+        const middle = first + (end - first) / 2;
+        const begin = rd32(base + exception_rva + middle * 12);
+        if (begin < target) first = middle + 1 else end = middle;
+    }
+    if (first == exception_count or rd32(base + exception_rva + first * 12) != target) return false;
+    const function_end = rd32(base + exception_rva + first * 12 + 4);
+    if (function_end <= target or function_end > @as(u64, code.rva) + code.virtual_size) return false;
+
+    const body: [*]const u8 = @ptrFromInt(base + target);
+    const length: usize = function_end - target;
+    if (length < 7) return false;
+    var read_cookie = false;
+    var wrote_cookie = false;
+    for (0..length - 6) |offset| {
+        if (body[offset] != 0x48 or body[offset + 2] != 0x05) continue;
+        const operation = body[offset + 1];
+        if (operation != 0x8b and operation != 0x89) continue;
+        const reference = @as(i64, target) + @as(i64, @intCast(offset)) + 7 +
+            std.mem.readInt(i32, body[offset + 3 ..][0..4], .little);
+        if (reference != cookie_rva) continue;
+        if (operation == 0x8b) read_cookie = true else wrote_cookie = true;
+    }
+    return read_cookie and wrote_cookie;
+}
+
 pub fn findOriginalEntry(base: usize, code: ProtectedCode) ?u32 {
+    const cookie_rva = securityCookieRva(base) orelse return null;
+    const pe = base + rd32(base + 0x3c);
+    const optional = pe + 0x18;
+    const image_size = rd32(optional + 0x38);
+    const exception_rva = rd32(optional + 0x70 + 3 * 8);
+    const exception_size = rd32(optional + 0x70 + 3 * 8 + 4);
+    if (!rangeInImage(exception_rva, exception_size, image_size)) return null;
     const bytes: [*]const u8 = @ptrFromInt(base + code.rva);
     if (code.virtual_size < 20) return null;
+    var found: ?u32 = null;
     var offset = @as(usize, code.virtual_size) - 20;
     while (true) {
         const candidate = bytes[offset..][0..20];
@@ -400,38 +455,68 @@ pub fn findOriginalEntry(base: usize, code: ProtectedCode) ?u32 {
                 candidate_rva + 18,
                 std.mem.readInt(i32, candidate[14..18], .little),
             );
-            if (isCodeTarget(call_target, code) and isCodeTarget(jump_target, code)) {
-                return candidate_rva;
+            if (isCodeTarget(call_target, code) and isCodeTarget(jump_target, code) and
+                callsCookieInitializer(base, code, call_target.?, cookie_rva, exception_rva, exception_size / 12))
+            {
+                if (found != null) return null;
+                found = candidate_rva;
             }
         }
         if (offset == 0) break;
         offset -= 1;
     }
-    return null;
+    return found;
 }
 
-test "original entry uses the last valid candidate" {
-    const code_rva: u32 = 16;
-    const code_size: u32 = 96;
-    const target_rva: u32 = code_rva + 40;
-    var image: [code_rva + code_size]u8 = @splat(0);
-    const code: ProtectedCode = .{ .rva = code_rva, .virtual_size = code_size };
+test "original entry calls the unique security cookie initializer" {
+    const code: ProtectedCode = .{ .rva = 0x1000, .virtual_size = 0x2000 };
+    const initializer: u32 = 0x1800;
+    const other_function: u32 = 0x1a00;
+    const cookie_rva: u32 = 0x3200;
+    const good_entry: u32 = 0x2000;
+    const bad_entry: u32 = 0x2800;
+    var image: [0x4000]u8 = @splat(0);
+    const base = @intFromPtr(&image);
+    const optional = 0x98;
+    std.mem.writeInt(u32, image[0x3c..0x40], 0x80, .little);
+    std.mem.writeInt(u32, image[optional + 0x38 ..][0..4], image.len, .little);
+    std.mem.writeInt(u64, image[optional + 0x18 ..][0..8], 0x140000000, .little);
+    std.mem.writeInt(u32, image[optional + 0x70 + 3 * 8 ..][0..4], 0x3500, .little);
+    std.mem.writeInt(u32, image[optional + 0x70 + 3 * 8 + 4 ..][0..4], 24, .little);
+    std.mem.writeInt(u32, image[optional + 0x70 + 10 * 8 ..][0..4], 0x3000, .little);
+    std.mem.writeInt(u32, image[optional + 0x70 + 10 * 8 + 4 ..][0..4], 0x60, .little);
+    std.mem.writeInt(u64, image[0x3000 + 0x58 ..][0..8], 0x140000000 + @as(u64, cookie_rva), .little);
 
-    try std.testing.expectEqual(@as(?u32, null), findOriginalEntry(@intFromPtr(&image), code));
-
-    for ([_]u32{ code_rva, code_rva + code_size - 20 }) |candidate_rva| {
-        const candidate = image[candidate_rva..][0..20];
+    for ([_]u32{ initializer, other_function }, 0..) |function, index| {
+        const entry = 0x3500 + index * 12;
+        std.mem.writeInt(u32, image[entry..][0..4], function, .little);
+        std.mem.writeInt(u32, image[entry + 4 ..][0..4], function + 0xb0, .little);
+    }
+    for ([_]struct { rva: u32, target: u32 }{
+        .{ .rva = good_entry, .target = initializer },
+        .{ .rva = bad_entry, .target = other_function },
+    }) |stub| {
+        const candidate = image[stub.rva..][0..20];
         @memcpy(candidate[0..5], "\x48\x83\xec\x28\xe8");
-        std.mem.writeInt(i32, candidate[5..9], @as(i32, @intCast(target_rva)) - @as(i32, @intCast(candidate_rva + 9)), .little);
+        std.mem.writeInt(i32, candidate[5..9], @as(i32, @intCast(stub.target)) - @as(i32, @intCast(stub.rva + 9)), .little);
         @memcpy(candidate[9..14], "\x48\x83\xc4\x28\xe9");
-        std.mem.writeInt(i32, candidate[14..18], @as(i32, @intCast(target_rva)) - @as(i32, @intCast(candidate_rva + 18)), .little);
+        std.mem.writeInt(i32, candidate[14..18], @as(i32, 0x1f00) - @as(i32, @intCast(stub.rva + 18)), .little);
         @memcpy(candidate[18..20], "\xcc\xcc");
     }
-    try std.testing.expectEqual(code_rva + code_size - 20, findOriginalEntry(@intFromPtr(&image), code).?);
+    @memcpy(image[initializer + 13 ..][0..3], "\x48\x8b\x05");
+    std.mem.writeInt(i32, image[initializer + 16 ..][0..4], @as(i32, cookie_rva) - @as(i32, initializer + 20), .little);
+    @memcpy(image[initializer + 144 ..][0..3], "\x48\x89\x05");
+    std.mem.writeInt(i32, image[initializer + 147 ..][0..4], @as(i32, cookie_rva) - @as(i32, initializer + 151), .little);
 
-    const last = image[code_rva + code_size - 20 ..][0..20];
-    std.mem.writeInt(i32, last[14..18], @as(i32, @intCast(code_rva + code_size)) - @as(i32, @intCast(code_rva + code_size - 2)), .little);
-    try std.testing.expectEqual(code_rva, findOriginalEntry(@intFromPtr(&image), code).?);
+    try std.testing.expectEqual(good_entry, findOriginalEntry(base, code).?);
+    std.mem.writeInt(u64, image[0x3000 + 0x58 ..][0..8], base + cookie_rva, .little);
+    try std.testing.expectEqual(good_entry, findOriginalEntry(base, code).?);
+
+    std.mem.writeInt(i32, image[bad_entry + 5 ..][0..4], @as(i32, initializer) - @as(i32, bad_entry + 9), .little);
+    try std.testing.expectEqual(@as(?u32, null), findOriginalEntry(base, code));
+    std.mem.writeInt(i32, image[bad_entry + 5 ..][0..4], @as(i32, other_function) - @as(i32, bad_entry + 9), .little);
+    std.mem.writeInt(i32, image[initializer + 147 ..][0..4], 0, .little);
+    try std.testing.expectEqual(@as(?u32, null), findOriginalEntry(base, code));
 }
 
 pub fn findTp6Entry(base: usize, code: ProtectedCode) ?u32 {
