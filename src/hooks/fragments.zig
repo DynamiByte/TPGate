@@ -2,7 +2,7 @@
 
 const std = @import("std");
 const coff = std.coff;
-const log = std.log.scoped(.tpgate);
+const log = @import("../log.zig");
 
 const compression = @import("../decompression.zig");
 const interceptor = @import("../interceptor.zig");

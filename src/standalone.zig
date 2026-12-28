@@ -94,6 +94,10 @@ fn logFn(comptime level: std.log.Level, comptime _: @EnumLiteral(), comptime for
     lw.finish();
 }
 
+pub fn tpgateLog(comptime level: std.log.Level, comptime format: []const u8, args: anytype) void {
+    logFn(level, .tpgate, format, args);
+}
+
 pub export fn DllMain(module: windows.HINSTANCE, reason: windows.DWORD, _: windows.LPVOID) callconv(.winapi) windows.BOOL {
     if (reason == 1) {
         log.info("process attach", .{});

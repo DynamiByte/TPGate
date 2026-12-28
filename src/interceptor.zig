@@ -2,7 +2,7 @@
 
 const std = @import("std");
 const windows = std.os.windows;
-const log = std.log.scoped(.tpgate);
+const log = @import("log.zig");
 
 pub const ReplaceError = error{ProtectionFailed};
 pub const replacement_size: usize = 12;

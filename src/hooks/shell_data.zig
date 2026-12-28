@@ -2,7 +2,7 @@
 
 const std = @import("std");
 const windows = std.os.windows;
-const log = std.log.scoped(.tpgate);
+const log = @import("../log.zig");
 const compression = @import("../decompression.zig");
 const winapi = @import("../winapi.zig");
 

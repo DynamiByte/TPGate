@@ -4,7 +4,7 @@ const std = @import("std");
 const windows = std.os.windows;
 const HANDLE = windows.HANDLE;
 const DWORD = windows.DWORD;
-const log = std.log.scoped(.tpgate);
+const log = @import("log.zig");
 
 const winapi = @import("winapi.zig");
 const HMODULE = winapi.HMODULE;

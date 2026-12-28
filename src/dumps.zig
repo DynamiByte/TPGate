@@ -1,7 +1,7 @@
 //! runtime dump output
 
 const std = @import("std");
-const log = std.log.scoped(.tpgate);
+const log = @import("log.zig");
 const winapi = @import("winapi.zig");
 
 pub const Import = struct {

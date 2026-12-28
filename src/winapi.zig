@@ -15,6 +15,7 @@ pub extern "kernel32" fn GetModuleHandleW(name: ?[*:0]const u16) callconv(.winap
 pub extern "kernel32" fn VirtualProtect(address: ?*anyopaque, size: usize, protection: w.DWORD, old: *w.DWORD) callconv(.winapi) w.BOOL;
 pub extern "kernel32" fn K32EnumProcessModules(process: w.HANDLE, modules: [*]HMODULE, bytes: w.DWORD, needed: *w.DWORD) callconv(.winapi) w.BOOL;
 pub extern "kernel32" fn GetLastError() callconv(.winapi) w.DWORD;
+pub extern "kernel32" fn OutputDebugStringA(message: [*:0]const u8) callconv(.winapi) void;
 pub extern "kernel32" fn GetModuleFileNameW(module: ?HMODULE, name: [*]u16, size: w.DWORD) callconv(.winapi) w.DWORD;
 pub extern "kernel32" fn CreateFileW(name: [*:0]const u16, access: w.DWORD, share: w.DWORD, security: ?*anyopaque, disposition: w.DWORD, attributes: w.DWORD, template: ?w.HANDLE) callconv(.winapi) ?w.HANDLE;
 pub extern "kernel32" fn ReadFile(handle: w.HANDLE, data: [*]u8, length: w.DWORD, read: *w.DWORD, overlap: ?*anyopaque) callconv(.winapi) w.BOOL;

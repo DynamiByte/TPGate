@@ -4,7 +4,7 @@ const std = @import("std");
 const coff = std.coff;
 const windows = std.os.windows;
 const DWORD = windows.DWORD;
-const log = std.log.scoped(.tpgate);
+const log = @import("log.zig");
 
 const hooks = @import("hooks.zig");
 const recipe = @import("protection/recipe.zig");

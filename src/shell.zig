@@ -3,7 +3,7 @@
 const std = @import("std");
 const windows = std.os.windows;
 const assert = std.debug.assert;
-const log = std.log.scoped(.tpgate);
+const log = @import("log.zig");
 
 const interceptor = @import("interceptor.zig");
 const restore = @import("restore.zig");
