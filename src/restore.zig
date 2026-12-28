@@ -35,6 +35,7 @@ fn rd64(address: usize) u64 {
 pub const Options = struct {
     blocked_libraries: []const []const u8 = &.{},
     import_override: ?import_restore.ImportOverride = null,
+    address_override: ?*const fn (usize) ?usize = null,
     dump: struct {
         text: bool = false,
         sections: bool = false,
@@ -113,6 +114,7 @@ pub fn apply(
         .self = self_module,
         .base = base,
         .blocked_libraries = options.blocked_libraries,
+        .address_override = options.address_override,
         .tp6 = mode == .tp6,
     });
 

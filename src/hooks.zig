@@ -53,6 +53,7 @@ pub fn patchLoaded() !void {
 var self: HMODULE = undefined; // Populated by `initialize`
 var main_base: usize = undefined; // Populated by `initialize`
 var blocked_libraries: []const []const u8 = undefined; // Populated by `initialize`
+var address_override: ?*const fn (usize) ?usize = null;
 var tp6: bool = undefined; // populated by `initialize`
 
 var patch_lock = windows.SRWLOCK_INIT;
@@ -64,6 +65,7 @@ pub const Options = struct {
     self: HMODULE,
     base: usize,
     blocked_libraries: []const []const u8,
+    address_override: ?*const fn (usize) ?usize,
     tp6: bool,
 };
 
@@ -71,6 +73,7 @@ pub fn initialize(options: Options) void {
     self = options.self;
     main_base = options.base;
     blocked_libraries = options.blocked_libraries;
+    address_override = options.address_override;
     tp6 = options.tp6;
 
     loader_modules = @splat(null);
@@ -102,6 +105,7 @@ pub fn redirect(address: usize) usize {
             if (address == library[index]) return @intFromPtr(&replacement);
         }
     }
+    if (address_override) |override| return override(address) orelse address;
     return address;
 }
 
